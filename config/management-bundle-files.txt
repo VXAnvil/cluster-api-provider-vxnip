@@ -1,6 +1,7 @@
 # Provider files shipped in a management bundle. Paths are repository-relative.
 # Keep install, enrollment, recovery and operator dependencies here.
 config/management-bundle-files.txt
+config/vxnip-ovn-portmap.service
 config/crd/vxnip.infrastructure.cluster.x-k8s.io_vxnipclusters.yaml
 config/crd/vxnip.infrastructure.cluster.x-k8s.io_vxniphosts.yaml
 config/crd/vxnip.infrastructure.cluster.x-k8s.io_vxnipmachines.yaml
@@ -25,6 +26,9 @@ scripts/prepare-nvke-baremetal-cloud-init.sh
 scripts/vxnip-kubeadm
 scripts/configure-nvke-lab-host-recovery.sh
 scripts/configure-nvke-baremetal-ovn.sh
+scripts/ovn-portmap.py
+scripts/fetch-ovn-portmap.py
+scripts/install-ovn-portmap.sh
 scripts/configure-vxnip-manager-network.sh
 scripts/configure-vxnip-client.sh
 scripts/vxnip-network.py

@@ -83,7 +83,7 @@ k8s=nvke-kubeadm-distro-1.36.3_1_${arch}.deb
 ovn=nvke-cni-ovn-images-2.4.2_2.4.2_${arch}.deb
 k8s_matrix=usr/lib/nvke/k8s-matrix/v1.36.3/$arch
 cd "$artifacts"
-for file in "$k8s" "$ovn" nvke-agent spire-agent nvke-agent.service spire-agent.service; do
+for file in "$k8s" "$ovn" nvke-agent spire-agent nvke-agent.service spire-agent.service vxnip-portmap; do
     awk -v file="$file" '$2 == file || $2 == "*"file {print; count++} END {exit count != 1}' SHA256SUMS |
         sha256sum -c -
 done
@@ -91,7 +91,7 @@ for package in "$k8s" "$ovn"; do
     [[ $(dpkg-deb -f "$package" Architecture) == "$arch" ]] ||
         fail "The architecture of $package does not match $arch."
 done
-packages=(openvswitch-switch conntrack socat ethtool)
+packages=(openvswitch-switch conntrack socat ethtool nftables)
 if ! command -v cloud-init >/dev/null; then
     packages+=(cloud-init)
 fi
@@ -144,6 +144,9 @@ for tool in kubeadm kubelet crictl; do
     install_checked 0755 "$dir/usr/bin/$tool" "/usr/bin/$tool"
 done
 install_checked 0755 "$dir/opt/cni/bin/loopback" /opt/cni/bin/loopback
+install_checked 0755 "$artifacts/vxnip-portmap" /opt/cni/bin/vxnip-portmap
+install_checked 0755 "$repo/scripts/ovn-portmap.py" /usr/local/libexec/vxnip-ovn-portmap
+install_checked 0644 "$repo/config/vxnip-ovn-portmap.service" /etc/systemd/system/vxnip-ovn-portmap.service
 install_checked 0755 nvke-agent /usr/local/bin/nvke-agent
 install_checked 0755 spire-agent /usr/local/bin/spire-agent
 getent group spire >/dev/null || groupadd --system spire
@@ -220,6 +223,7 @@ ExecStart=/usr/bin/kubelet $KUBELET_KUBECONFIG_ARGS $KUBELET_CONFIG_ARGS $KUBELE
 UNIT
 install_checked 0644 "$dir/kubelet.conf" /etc/systemd/system/kubelet.service.d/99-vxnip-worker.conf
 systemctl daemon-reload
+systemctl enable --now vxnip-ovn-portmap.service
 systemctl start vxnip-nvke-containerd.service
 for attempt in {1..12}; do
     if crictl --config=/dev/null --runtime-endpoint "unix://$worker_socket" --timeout 2s ps -q; then break; fi

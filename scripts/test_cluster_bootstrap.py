@@ -71,6 +71,21 @@ class RuntimeAssetTests(unittest.TestCase):
         self.assertFalse((result / 'unused-build-output').exists())
         self.assertEqual(self.publisher.sha256(archive), asset['sha256'])
 
+    def test_publisher_requires_checksum_verified_portmap_version(self):
+        binary = self.input / 'vxnip-portmap'
+        binary.write_text('#!/bin/sh\nprintf "CNI portmap plugin v1.9.0\\n"\n')
+        binary.chmod(0o755)
+        checksums = self.input / 'SHA256SUMS'
+        original = checksums.read_text()
+        checksums.write_text(original + self.publisher.sha256(binary) + '  vxnip-portmap\n')
+        self.publisher.validate_hostport(self.input)
+        binary.write_text('#!/bin/sh\nprintf "CNI portmap plugin v1.6.0\\n"\n')
+        with self.assertRaisesRegex(ValueError, 'verified'):
+            self.publisher.validate_hostport(self.input)
+        checksums.write_text(original + self.publisher.sha256(binary) + '  vxnip-portmap\n')
+        with self.assertRaisesRegex(ValueError, '1.9.0'):
+            self.publisher.validate_hostport(self.input)
+
     def test_producer_source_is_independent_of_consumer_pin(self):
         sources = dict(cluster.RELEASE, provider='a'*40)
         asset = self.publisher.pack(self.input, 'node', 'amd64', self.root, 'runtime-v0.2.0-test', sources=sources)
