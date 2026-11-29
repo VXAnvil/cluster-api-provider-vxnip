@@ -38,6 +38,7 @@ test:
 	$(PYTHON) scripts/test_cluster_gpu.py
 	$(PYTHON) scripts/test_cluster_egress.py
 	$(PYTHON) scripts/test_ovn_portmap.py
+	$(PYTHON) scripts/test_cluster_hostport.py
 	$(PYTHON) -m unittest discover -s .github/tests -p 'test_*.py' -v
 
 build:

@@ -24,7 +24,7 @@ import prepare
 
 HERE = Path(__file__).resolve().parent
 BUNDLE_MANIFEST = HERE.parent / 'references/runtime-artifacts.json'
-RELEASE = {'provider': 'eb563fdd1f66093c036925a653e223019945d72c',
+RELEASE = {'provider': '1572417448776e3d22a25f4c4a98559a81aaabe2',
            'nvke': '2f31480b360cbd7fc9d9db7a6ba274a8d0fd5049'}
 SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
                '-o', 'ForwardAgent=no', '-o', 'ClearAllForwardings=yes',

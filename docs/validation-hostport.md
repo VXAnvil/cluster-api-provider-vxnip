@@ -69,3 +69,7 @@ results are retained in the private task evidence outside this repository.
 Use [the HostPort operations notes](hostport.md) for ownership, persistence and
 rollback, and `hack/lab/run-hostport-conformance.sh` to rerun the focused official
 case against an explicitly selected `portmap-*` kind cluster.
+
+## New-install skill acceptance integration
+
+The skill acceptance component was separately executed on a new two-node ARM64 kind cluster using the same pinned OVN image and local topology. It reserved unused TCP/UDP host ports and verified exact hostnames for all six node/mapping combinations. Disabling the mapping caused a bounded failure and UID-checked namespace cleanup; restoring it made both nodes pass again. Eight behavior tests cover all-node placement, wrong/replaced identities, exact cleanup, failure preventing readiness, existing-mode zero API calls, and actual TCP/UDP reservation/release. This is component acceptance, not a complete NVKE provisioning run.

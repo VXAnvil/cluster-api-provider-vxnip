@@ -80,13 +80,13 @@ sudo tar -C /usr/local -xzf "$go_archive"
 export PATH="/usr/local/go/bin:$root/tools:$PATH"
 go version
 
-git clone --depth 1 --branch v0.0.3-rc.1 \
+git clone --depth 1 --branch runtime-v0.3.0-rc.2 \
   https://github.com/VXAnvil/cluster-api-provider-vxnip.git provider
 git init nvke
 git -C nvke remote add origin https://github.com/dsx-ai-factory/nvke.git
 git -C nvke fetch --depth 1 origin 2f31480b360cbd7fc9d9db7a6ba274a8d0fd5049
 git -C nvke checkout --detach FETCH_HEAD
-test "$(git -C provider rev-parse HEAD)" = eb563fdd1f66093c036925a653e223019945d72c
+test "$(git -C provider rev-parse HEAD)" = 1572417448776e3d22a25f4c4a98559a81aaabe2
 test -z "$(git -C provider status --porcelain --untracked-files=no)"
 test "$(git -C nvke rev-parse HEAD)" = 2f31480b360cbd7fc9d9db7a6ba274a8d0fd5049
 ```
