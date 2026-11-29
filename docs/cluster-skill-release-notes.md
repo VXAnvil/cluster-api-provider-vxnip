@@ -1,12 +1,34 @@
-# VXNIP cluster skill v0.3.0-rc.4
+# VXNIP cluster skill v0.3.0-rc.5
 
-Fix Pod egress on bare-metal OVN local-gateway workers that share a host with Docker. Host/image-download connectivity and Node Ready previously could pass while ordinary Pod traffic was dropped by Docker's default forwarding policy.
+New clusters retain OVN local gateways and support Pods sharing the same numeric
+HostPort across different host IPs and TCP/UDP. This release pins the companion
+`runtime-v0.3.0-rc.2` AMD64/ARM64 manager and node artifacts with their published
+source identity, sizes and SHA-256 hashes.
 
-- Persist two narrowly scoped forwarding rules through a plan/physical-host-bound recovery service: the current local Pod subnet to the actual uplink, and established/related replies. Preserve the default policy, Docker, routes and OVN-owned SNAT; stop for administrator deny/custom policies or ambiguous iptables backends.
-- Require fresh external DNS, numeric-IP TCP and certificate-validated HTTPS probes on every workload node, including the Docker control plane, before announcing readiness. Record each result and clean temporary probe namespaces by recorded identity.
-- Allow explicit probe targets for networks that restrict public destinations. Distinguish host egress, internal DNS and Pod egress in the operator instructions. Keep OVN/OVS as the CNI implementation.
-- Retain GPU/CDI behavior, hardware-neutral worker naming, source pins and the existing native runtime release.
+- Package the verified standard CNI portmap 1.9.0 nftables binary with node assets
+  and rebuilt Docker control-plane images. Preserve the original binaries,
+  OVN readiness file, NICs, routes and Tailscale settings. Detect native OVN
+  HostPort ownership before activating another owner.
+- Persist the owned CNI chain through OVN restarts and node recovery. New node
+  preparation consumes the verified packaged binary without a separate download.
+- Verify localhost TCP, node-IP TCP and node-IP UDP on every newly provisioned
+  node before announcing readiness. An unprivileged host-network client reserves
+  a kernel-selected unused TCP/UDP port for the probe lifetime. Record exact
+  Node/Pod/image identities and clean the probe namespace by its recorded UID.
+- Retain Pod egress recovery, verified DNS/TCP/TLS acceptance, GPU/CDI behavior,
+  mixed architectures and LAN/optional Tailscale setup.
 
-Validation uses offline behavior tests and a required isolated Linux CI network-namespace test. The kernel test reproduces the dropped connection with existing SNAT, verifies the repair without changing the default policy/NAT/routes, checks real recovery after rule removal/uplink changes and rejects untrusted TLS. No physical Spark is used for this release testing. This is not a fresh end-to-end installation, physical reboot or model/NCCL acceptance claim.
+Validation includes the unmodified official Kubernetes HostPort test: its failure
+was reproduced, then it passed on an isolated ARM64 worker and Docker control
+plane, after OVN recreation and with final owner detection. The targeted skill
+acceptance also passed on both isolated nodes; disabling HostPort made it fail
+and clean its namespace as expected. Details and coverage limits are in
+`docs/validation-hostport.md`. This is IPv4 CNI-path validation, not a full fresh
+NVKE provision, full conformance suite, physical reboot or Tailscale-underlay
+qualification.
 
-Changed runtime hashes require fresh reviewed plans for new installations. Preserve the original skill/plan/state for interrupted older runs; this update does not adopt or reinstall active allocations. Download vxnip-cluster.zip and its .sha256 file.
+This release applies to new installations. Existing clusters, historical
+releases and their private plan/state/runtime directories are unchanged. Keep
+the exact original skill and runtime for interrupted older runs; create a new
+plan for a new installation. Existing-mode inspection remains read-only and does
+not create HostPort probes or change networking.

@@ -50,7 +50,7 @@ checkout() {
     git -C "$directory" -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
     [[ $(git -C "$directory" rev-parse HEAD) == "$revision" ]]
 }
-provider_revision=${VXNIP_PROVIDER_REVISION:-eb563fdd1f66093c036925a653e223019945d72c}
+provider_revision=${VXNIP_PROVIDER_REVISION:-1572417448776e3d22a25f4c4a98559a81aaabe2}
 [[ $provider_revision =~ ^[a-f0-9]{40}$ ]] || { echo 'Provider source requires an exact commit.' >&2; exit 1; }
 checkout https://github.com/VXAnvil/cluster-api-provider-vxnip.git "$provider_revision" provider
 # Released runtimes keep their exact historical source pin. Validate the native

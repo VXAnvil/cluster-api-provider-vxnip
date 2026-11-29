@@ -14,10 +14,10 @@ Only when explicitly selecting `network_mode: tailscale` must Tailscale already 
 
 ## Install and use
 
-Install the [VXNIP skill release](https://github.com/VXAnvil/cluster-api-provider-vxnip/releases/tag/skill-v0.3.0-rc.4):
+Install the [VXNIP skill release](https://github.com/VXAnvil/cluster-api-provider-vxnip/releases/tag/skill-v0.3.0-rc.5):
 
 ```bash
-release=skill-v0.3.0-rc.4
+release=skill-v0.3.0-rc.5
 base="https://github.com/VXAnvil/cluster-api-provider-vxnip/releases/download/$release"
 curl --proto '=https' --proto-redir '=https' -fL "$base/vxnip-cluster.zip" -o vxnip-cluster.zip
 curl --proto '=https' --proto-redir '=https' -fL "$base/vxnip-cluster.zip.sha256" -o vxnip-cluster.zip.sha256
@@ -88,3 +88,7 @@ See the [GPU/CDI reference](../skills/vxnip-cluster/references/gpu.md) for two-S
 The exported `bin/nvkectl` binds its own site and configuration, so invoking its absolute path works without `source`. `bin/workload-kubectl` selects the workload API explicitly. [Operator commands](../skills/vxnip-cluster/references/commands.md) distinguish NVKE provisioning status, actual Node/GPU readiness and VXNIP management inventory.
 
 New local-gateway bare-metal installs persist scoped Docker forwarding recovery. Fresh acceptance requires external DNS, numeric-IP TCP and verified HTTPS from every workload node. See [Pod egress](../skills/vxnip-cluster/references/egress.md) for the Docker/OVN boundary and configurable probe endpoints.
+
+## Local-gateway HostPort
+
+The current skill pins the portmap-enabled `runtime-v0.3.0-rc.2` manager/node assets for new clusters. Node artifacts contain portmap 1.9.0 under the architecture-specific SHA-256 manifest; Docker control-plane images contain the same verified plugin and enabled CNI watcher. Fresh acceptance verifies localhost TCP, node-IP TCP and node-IP UDP on every node. No active cluster is upgraded by downloading this release. Keep older skill/plan/state/runtime directories intact. See [HostPort operations](hostport.md) and [validation scope](validation-hostport.md).
