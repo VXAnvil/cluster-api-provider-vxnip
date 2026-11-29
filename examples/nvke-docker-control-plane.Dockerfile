@@ -1,9 +1,9 @@
 ARG NVKE_NODE_IMAGE=cwe-capd-kindest-node:local
 FROM ${NVKE_NODE_IMAGE}
 
-RUN if ! (command -v sshd && command -v sudo && command -v python3 && test -x /usr/bin/cloud-init); then \
+RUN if ! (command -v sshd && command -v sudo && command -v python3 && command -v nft && test -x /usr/bin/cloud-init); then \
       apt-get -o Acquire::Retries=3 update && \
-      apt-get -o Acquire::Retries=3 install -y --no-install-recommends openssh-server sudo python3 cloud-init; \
+      apt-get -o Acquire::Retries=3 install -y --no-install-recommends openssh-server sudo python3 cloud-init nftables; \
     fi && rm -rf /var/lib/apt/lists/*
 # Kind's entrypoint regenerates machine-id on every container start. VXNIP
 # clears it once below, then keeps the first generated identity across restarts.
@@ -34,5 +34,9 @@ RUN rm -f /usr/local/bin/cloud-init /etc/default/nke-agent /etc/default/nvke-age
     printf '%s\n' '[Service]' 'ExecStartPre=' 'ExecStartPre=/usr/bin/ssh-keygen -A' 'ExecStartPre=/usr/sbin/sshd -t' \
       > /etc/systemd/system/ssh.service.d/10-host-keys.conf && systemctl enable ssh.service
 COPY --chmod=0755 scripts/vxnip-kubeadm /usr/local/sbin/vxnip-kubeadm
+COPY --chmod=0755 scripts/ovn-portmap.py /usr/local/libexec/vxnip-ovn-portmap
+COPY --chmod=0755 scripts/fetch-ovn-portmap.py /usr/local/libexec/vxnip-fetch-portmap
+COPY config/vxnip-ovn-portmap.service /etc/systemd/system/vxnip-ovn-portmap.service
+RUN python3 /usr/local/libexec/vxnip-fetch-portmap && systemctl enable vxnip-ovn-portmap.service
 
 RUN chmod 0755 /usr/bin /usr/local/bin && test -x /usr/bin/kubeadm

@@ -25,6 +25,17 @@ def sha256(path):
     return h.hexdigest()
 
 
+def validate_hostport(directory):
+    binary = directory / 'vxnip-portmap'
+    checksums = [line.split() for line in (directory / 'SHA256SUMS').read_text().splitlines()]
+    expected = [row[0] for row in checksums if len(row) == 2 and row[1].lstrip('*') == binary.name]
+    if binary.is_symlink() or not binary.is_file() or len(expected) != 1 or sha256(binary) != expected[0]:
+        raise ValueError('Node artifacts require a verified vxnip-portmap binary')
+    version = subprocess.check_output([str(binary), '--version'], stderr=subprocess.STDOUT, text=True, timeout=10)
+    if 'CNI portmap plugin v1.9.0\n' not in version:
+        raise ValueError('Node artifacts require portmap 1.9.0')
+
+
 def pack(directory, role, arch, output, tag, sources=None):
     sources = RELEASE if sources is None else sources
     root_name = 'management-bundle' if role == 'manager' else 'artifacts'
@@ -93,6 +104,7 @@ def main():
         if actual != revision:
             raise ValueError('Workspace source revision differs: ' + checkout)
     manager = args.workspace / 'management-bundle'
+    validate_hostport(args.workspace / 'artifacts')
     subprocess.run(['sha256sum', '--quiet', '-c', 'SHA256SUMS'], cwd=manager, check=True)
     args.output.mkdir(mode=0o700, parents=True, exist_ok=True)
     assets = {}

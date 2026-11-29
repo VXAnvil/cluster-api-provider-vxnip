@@ -230,8 +230,9 @@ control_plane() {
     if ! docker container inspect "$container" >/dev/null 2>&1; then
         if [[ -z ${CP_IMAGE:-} ]]; then
         context=$(mktemp -d "$state/build.XXXXXXXX")
-        mkdir "$context/scripts"
-        cp "$repo/scripts/vxnip-kubeadm" "$context/scripts/"
+        mkdir "$context/scripts" "$context/config"
+        cp "$repo/scripts/vxnip-kubeadm" "$repo/scripts/ovn-portmap.py" "$repo/scripts/fetch-ovn-portmap.py" "$context/scripts/"
+        cp "$repo/config/vxnip-ovn-portmap.service" "$context/config/"
         cp "$repo/examples/nvke-docker-control-plane.Dockerfile" "$context/Dockerfile"
         if ! docker build --build-arg "NVKE_NODE_IMAGE=$CP_BASE_IMAGE" -t "$image" "$context"; then
             rm -rf -- "$context"

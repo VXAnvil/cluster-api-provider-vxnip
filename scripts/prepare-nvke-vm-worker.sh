@@ -48,14 +48,23 @@ arch=$(dpkg --print-architecture)
 cd "$artifacts"
 packages=(nvke-kubeadm-distro-1.36.3_1_"$arch".deb
     nvke-cni-ovn-charts-2.4.2_2.4.2_"$arch".deb nvke-cni-ovn-images-2.4.2_2.4.2_"$arch".deb)
-for file in "${packages[@]}" nvke-agent spire-agent nvke-agent.service spire-agent.service; do
+for file in "${packages[@]}" nvke-agent spire-agent nvke-agent.service spire-agent.service vxnip-portmap; do
     awk -v file="$file" '$2 == file { print; found=1 } END { if (!found) exit 1 }' SHA256SUMS |
         sha256sum -c -
 done
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y openssh-server openvswitch-switch "${packages[@]/#/./}"
+apt-get install -y openssh-server openvswitch-switch python3 nftables "${packages[@]/#/./}"
+if [[ -e /opt/cni/bin/vxnip-portmap || -L /opt/cni/bin/vxnip-portmap ]]; then
+    [[ ! -L /opt/cni/bin/vxnip-portmap ]] && cmp -s "$artifacts/vxnip-portmap" /opt/cni/bin/vxnip-portmap || {
+        echo 'Refusing to replace an existing portmap binary.' >&2; exit 1;
+    }
+else
+    install -D -m 0755 "$artifacts/vxnip-portmap" /opt/cni/bin/vxnip-portmap
+fi
+install -D -m 0755 "$script_dir/ovn-portmap.py" /usr/local/libexec/vxnip-ovn-portmap
+install -D -m 0644 "$script_dir/../config/vxnip-ovn-portmap.service" /etc/systemd/system/vxnip-ovn-portmap.service
 
 getent group spire >/dev/null || groupadd --system spire
 id spire >/dev/null 2>&1 || useradd --system --gid spire --home-dir /var/lib/spire-agent spire
@@ -77,6 +86,7 @@ printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/vxnip-kubeadm ""\n' "$ssh_user" 
 visudo -cf "$sudoers"
 install -m 0440 "$sudoers" /etc/sudoers.d/vxnip-kubeadm
 systemctl daemon-reload
+systemctl enable --now vxnip-ovn-portmap.service
 systemctl enable --now ssh.service containerd.service openvswitch-switch.service
 kubeadm version -o short
 [[ -x /opt/cni/bin/loopback ]] || { echo "Missing CNI loopback binary." >&2; exit 1; }

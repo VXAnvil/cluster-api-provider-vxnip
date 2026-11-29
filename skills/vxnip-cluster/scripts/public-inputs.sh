@@ -138,8 +138,9 @@ for tool in nvke-agent spire-agent; do
 done
 docker rm "$cid" >/dev/null
 trap - EXIT
+python3 provider/scripts/fetch-ovn-portmap.py --arch "$arch" --output "$root/artifacts/vxnip-portmap"
 (cd artifacts && sha256sum nvke-kubeadm-distro-*_"${arch}".deb nvke-cni-ovn-*_"${arch}".deb \
-  nvke-agent spire-agent nvke-agent.service spire-agent.service >SHA256SUMS)
+  nvke-agent spire-agent nvke-agent.service spire-agent.service vxnip-portmap >SHA256SUMS)
 if [[ $mode == --node-only ]]; then
     (cd artifacts && sha256sum --quiet -c SHA256SUMS)
     exit 0
