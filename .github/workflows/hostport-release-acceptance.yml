@@ -1,0 +1,54 @@
+name: Verify published HostPort runtimes
+
+on:
+  push:
+    branches: [codex/hostport-release-acceptance-20261129]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hostport-release-acceptance-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-network:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: amd64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare only this disposable hosted runner
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_ACTIONS" == true && "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nftables conntrack openvswitch-switch
+          sudo modprobe openvswitch
+          df -h /
+      - name: Verify published bytes and exercise the shipped control-plane image
+        env:
+          TEST_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_RUN_ID,TEST_ARCH \
+            python3 hack/lab/verify-hostport-release.py "$RUNNER_TEMP/hostport-release" --arch "$TEST_ARCH"
+      - name: Retain bounded test evidence without cluster credentials
+        if: always()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: hostport-release-${{ matrix.arch }}
+          path: ${{ runner.temp }}/hostport-release/reports/
+          if-no-files-found: warn
+          retention-days: 14
