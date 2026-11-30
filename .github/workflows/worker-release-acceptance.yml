@@ -30,6 +30,10 @@ jobs:
           [[ "$GITHUB_ACTIONS" == true && "$RUNNER_ENVIRONMENT" == github-hosted ]]
           [[ -z $(docker ps -aq) ]]
           systemd-detect-virt --vm
+          # Dedicated Kubernetes workers require swap disabled. This applies only
+          # to this disposable VM, never to the caller or an existing worker.
+          swapon --show
+          sudo swapoff -a
           # A fresh dedicated worker has no Docker CE runtime. Only remove these
           # runner-image packages in this disposable VM, before invoking its installer.
           mapfile -t packages < <(dpkg-query -W -f='${binary:Package}\t${db:Status-Status}\n' |
