@@ -25,6 +25,7 @@ SKILL_TAG = 'skill-v0.3.0-rc.5'
 SKILL_SHA = 'b98a0c8c7b23e563aa7216842773ea89dcef31a06a87296ce3f032db638830b9'
 PROVIDER = '1572417448776e3d22a25f4c4a98559a81aaabe2'
 NVKE = '2f31480b360cbd7fc9d9db7a6ba274a8d0fd5049'
+REPORTS = None
 
 
 def sha(path):
@@ -44,8 +45,17 @@ def download(url, output):
 
 def run(args, data=None, logfile=None, timeout=600, check=True):
     print('Running:', ' '.join(map(str, args[:5])), flush=True)
-    result = subprocess.run(list(map(str, args)), input=data, capture_output=True,
-                            text=True, timeout=timeout)
+    try:
+        result = subprocess.run(list(map(str, args)), input=data, capture_output=True,
+                                text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        if logfile:
+            def decoded(value):
+                return value.decode(errors='replace') if isinstance(value, bytes) else value or ''
+            Path(logfile).write_text(decoded(error.stdout) + decoded(error.stderr))
+        raise
+    if result.returncode and logfile is None and REPORTS is not None:
+        logfile = REPORTS / ('failed-command-' + str(time.time_ns()) + '.log')
     if logfile:
         Path(logfile).write_text(result.stdout + result.stderr)
     if check and result.returncode:
@@ -68,6 +78,7 @@ def wait_ready(args, logfile, seconds=90):
 
 
 def main():
+    global REPORTS
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--arch', required=True, choices=('amd64', 'arm64'))
@@ -83,6 +94,7 @@ def main():
     root.mkdir(mode=0o700)
     reports = root / 'reports'
     reports.mkdir()
+    REPORTS = reports
     summary = {'arch': args.arch, 'runtime_tag': 'runtime-v0.3.0-rc.2',
                'skill_tag': SKILL_TAG, 'run_id': os.environ['GITHUB_RUN_ID'],
                'full_nvke_provision': False, 'production_clusters_contacted': False,
@@ -213,14 +225,16 @@ def main():
                    for n in node_json['items']), 'Every node must retain effective local gateway mode'
         summary['effective_gateway_mode'] = 'local'
         (reports / 'nodes-before.json').write_text(json.dumps(node_json, indent=2))
-        sentinel = 'table inet vxnip_release_sentinel { chain untouched { counter return; } }'
         saved = {}
         summary['phase'] = 'wait-shipped-cni-watcher'
         for n in nodes:
             wait_ready(['docker', 'exec', n, '/usr/local/libexec/vxnip-ovn-portmap', 'check'],
                        reports / (n + '-cni-ready.log'))
             run(['docker', 'exec', n, 'systemctl', 'is-active', '--quiet', 'vxnip-ovn-portmap.service'])
-            run(['docker', 'exec', '-i', n, 'nft', '-f', '-'], data=sentinel)
+            for arguments in (['add', 'table', 'inet', 'vxnip_release_sentinel'],
+                              ['add', 'chain', 'inet', 'vxnip_release_sentinel', 'untouched'],
+                              ['add', 'rule', 'inet', 'vxnip_release_sentinel', 'untouched', 'counter', 'return']):
+                run(['docker', 'exec', n, 'nft', *arguments])
             saved[n] = run(['docker', 'exec', n, 'nft', '-j', 'list', 'table', 'inet', 'vxnip_release_sentinel'])
         summary['phase'] = 'official-conformance'
         e2e_archive = root / 'kubernetes-test.tar.gz'
