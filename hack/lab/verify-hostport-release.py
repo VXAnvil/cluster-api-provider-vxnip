@@ -253,8 +253,17 @@ def main():
         def conformance(label):
             output = reports / label
             output.mkdir()
+            placement = json.loads(run(k + ['get', 'nodes', '-o', 'json']))
+            eligible = [n for n in placement['items'] if not n['spec'].get('unschedulable')
+                        and not any(t['effect'] in ('NoSchedule', 'NoExecute') for t in n['spec'].get('taints', []))]
+            expected = nodes[0] if label == 'control-plane' else nodes[1]
+            assert [n['metadata']['name'] for n in eligible] == [expected], 'Test placement must be unambiguous'
+            (output / 'node-selection.json').write_text(json.dumps({'target': expected, 'nodes': placement['items']}, indent=2))
             run([root / 'e2e.test', '--kubeconfig=' + str(root / 'kubeconfig'), '--provider=local',
                  '--ginkgo.focus=\\[sig-network\\] HostPort.*validates that there is no conflict',
+                 # BeforeSuite must ignore our deliberate exclusion taint. The
+                 # unchanged spec still filters this node out as unschedulable.
+                 '--non-blocking-taints=node-role.kubernetes.io/control-plane,vxnip-release-test',
                  '--ginkgo.fail-on-empty', '--ginkgo.no-color', '--report-dir=' + str(output)],
                 logfile=output / 'run.log', timeout=600)
             cases = [case for p in output.glob('junit*.xml') for case in ET.parse(p).iter('testcase')
