@@ -146,6 +146,8 @@ def main():
         config.write_text('kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnetworking:\n'
                           '  disableDefaultCNI: true\n  kubeProxyMode: none\n'
                           '  podSubnet: "10.241.0.0/16"\n  serviceSubnet: "10.242.0.0/16"\n'
+                          'kubeadmConfigPatches:\n- |\n  kind: ClusterConfiguration\n'
+                          '  kubernetesVersion: v1.36.3\n'
                           'nodes:\n- role: control-plane\n- role: worker\n')
         created = True
         run([kind, 'create', 'cluster', '--name', CLUSTER, '--image', cp_image, '--config', config,
@@ -155,7 +157,7 @@ def main():
         os.environ['KUBECONFIG'] = str(root / 'kubeconfig')
         version = json.loads(run(k + ['version', '-o', 'json']))
         summary['kubernetes_server_version'] = version['serverVersion']['gitVersion']
-        assert version['serverVersion']['gitVersion'] == 'v1.36.3'
+        assert version['serverVersion']['gitVersion'] == 'v1.36.3', 'Test server must match Kubernetes v1.36.3'
         nodes = [CLUSTER + '-control-plane', CLUSTER + '-worker']
         run([kind, 'load', 'docker-image', ovn_image, '--name', CLUSTER], logfile=reports / 'kind-load.log')
         host_ovs = all(run(['docker', 'exec', n, 'sh', '-c',
@@ -192,6 +194,9 @@ def main():
         node_json = json.loads(run(k + ['get', 'nodes', '-o', 'json']))
         assert len(node_json['items']) == 2
         assert all(n['spec']['providerID'].startswith(f'kind://docker/{CLUSTER}/') for n in node_json['items'])
+        assert all(json.loads(n['metadata']['annotations']['k8s.ovn.org/l3-gateway-config'])['default']['mode'] == 'local'
+                   for n in node_json['items']), 'Every node must retain effective local gateway mode'
+        summary['effective_gateway_mode'] = 'local'
         (reports / 'nodes-before.json').write_text(json.dumps(node_json, indent=2))
         sentinel = 'table inet vxnip_release_sentinel { chain untouched { counter return; } }'
         saved = {}
@@ -285,6 +290,13 @@ def main():
             summary['passed'] = False
             summary['cleanup_error'] = 'Test containers remained after cleanup'
         (reports / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
+        # Only reports leave the private root; kubeconfigs and runtime state stay
+        # inaccessible to artifact collection. The upload action runs as runner.
+        exported = root.parent / (root.name + '-reports')
+        shutil.copytree(reports, exported)
+        exported.chmod(0o755)
+        for p in exported.rglob('*'):
+            p.chmod(0o755 if p.is_dir() else 0o644)
         print(json.dumps(summary, indent=2), flush=True)
         assert not summary['test_containers_remaining'], 'Cleanup failed'
 
