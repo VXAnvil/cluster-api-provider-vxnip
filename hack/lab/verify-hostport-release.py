@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import time
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
@@ -50,6 +51,20 @@ def run(args, data=None, logfile=None, timeout=600, check=True):
     if check and result.returncode:
         raise RuntimeError(f'Command {args[0]} exited {result.returncode}; see private test report {logfile}')
     return result.stdout
+
+
+def wait_ready(args, logfile, seconds=90):
+    """Observe the shipped watcher; never force or replace its generated config."""
+    deadline = time.monotonic() + seconds
+    print('Waiting for:', ' '.join(map(str, args)), flush=True)
+    while True:
+        result = subprocess.run(list(map(str, args)), capture_output=True, text=True, timeout=20)
+        Path(logfile).write_text(result.stdout + result.stderr)
+        if result.returncode == 0:
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError('Shipped CNI watcher did not become ready; see ' + str(logfile))
+        time.sleep(2)
 
 
 def main():
@@ -200,8 +215,10 @@ def main():
         (reports / 'nodes-before.json').write_text(json.dumps(node_json, indent=2))
         sentinel = 'table inet vxnip_release_sentinel { chain untouched { counter return; } }'
         saved = {}
+        summary['phase'] = 'wait-shipped-cni-watcher'
         for n in nodes:
-            run(['docker', 'exec', n, '/usr/local/libexec/vxnip-ovn-portmap', 'check'])
+            wait_ready(['docker', 'exec', n, '/usr/local/libexec/vxnip-ovn-portmap', 'check'],
+                       reports / (n + '-cni-ready.log'))
             run(['docker', 'exec', n, 'systemctl', 'is-active', '--quiet', 'vxnip-ovn-portmap.service'])
             run(['docker', 'exec', '-i', n, 'nft', '-f', '-'], data=sentinel)
             saved[n] = run(['docker', 'exec', n, 'nft', '-j', 'list', 'table', 'inet', 'vxnip_release_sentinel'])
@@ -240,7 +257,8 @@ def main():
         old = next(p for p in ovn_pods if p['spec']['nodeName'] == nodes[1])
         run(k + ['-n', 'ovn-kubernetes', 'delete', 'pod', old['metadata']['name'], '--wait=true', '--timeout=60s'])
         run(k + ['-n', 'ovn-kubernetes', 'rollout', 'status', 'daemonset/ovnkube-node', '--timeout=180s'])
-        run(['docker', 'exec', nodes[1], '/usr/local/libexec/vxnip-ovn-portmap', 'check'])
+        wait_ready(['docker', 'exec', nodes[1], '/usr/local/libexec/vxnip-ovn-portmap', 'check'],
+                   reports / 'worker-cni-after-ovn-restart.log')
         conformance('after-ovn-restart')
         summary['phase'] = 'skill-and-network-regression'
         acceptance = root / 'acceptance'
