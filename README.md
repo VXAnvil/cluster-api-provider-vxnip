@@ -41,6 +41,7 @@ These commands record local inventory and read host information; they do not joi
 | [NVKE setup](docs/nvke-quickstart.md) | Management site, worker enrollment, Docker control plane and GPU worker example |
 | [Operations](docs/operations.md) | Images and bundles, terminal configuration, diagnostics and recovery |
 | [Development and examples](docs/development.md) | CLI details, host allocation, kubeadm and NVKE adapter examples, test commands |
+| [Kubernetes conformance](docs/conformance.md) | Run the Conformance suite with Hydrophone; [v1.36.3 result](docs/conformance/v1.36.3/README.md): 446 of 446 passed |
 
 ## Compatibility
 
