@@ -19,6 +19,7 @@ internal/discovery/probe.py
 scripts/init-nvke-management.sh
 scripts/issue-nvke-enrollment.sh
 scripts/nvke-enrollment-server.py
+scripts/recover-nvke-identity.py
 scripts/enroll-nvke-vm-worker.sh
 scripts/prepare-nvke-vm-worker.sh
 scripts/prepare-nvke-baremetal-worker.sh

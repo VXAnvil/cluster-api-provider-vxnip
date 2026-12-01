@@ -163,6 +163,7 @@ for file in enroll-nvke-vm-worker.sh prepare-nvke-vm-worker.sh configure-nvke-la
     install -m 0755 "$repo/scripts/$file" "$state/worker-bundle/$file"
 done
 install -m 0644 "$repo/scripts/nvke-enrollment-server.py" "$state/nvke-enrollment-server.py"
+install -m 0644 "$repo/scripts/recover-nvke-identity.py" "$state/recover-nvke-identity.py"
 install -d -m 0700 "$state/bin"
 ln -sfn "$bundle/bin/kubectl" "$state/bin/kubectl"
 cat >"$state/bin/ssh" <<EOF
@@ -170,6 +171,27 @@ cat >"$state/bin/ssh" <<EOF
 exec /usr/bin/ssh -F /dev/null -i "$state/ssh-key" -o IdentitiesOnly=yes -o UserKnownHostsFile="$state/known-hosts" -o GlobalKnownHostsFile=/dev/null "\$@"
 EOF
 chmod 0755 "$state/bin/ssh"
+
+cat >"/etc/systemd/system/vxnip-nvke-$site-identity-recovery.service" <<UNIT
+[Unit]
+Description=Recover expired SPIRE identities for current $site allocations
+Wants=network-online.target
+After=network-online.target docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 $state/recover-nvke-identity.py --state $state
+TimeoutStartSec=300s
+UNIT
+cat >"/etc/systemd/system/vxnip-nvke-$site-identity-recovery.timer" <<UNIT
+[Unit]
+Description=Check allocated NVKE host identity recovery for $site
+[Timer]
+OnBootSec=15s
+OnUnitInactiveSec=20s
+AccuracySec=1s
+[Install]
+WantedBy=timers.target
+UNIT
 
 cat >"/etc/systemd/system/vxnip-nvke-$site-provider.service" <<UNIT
 [Unit]
@@ -214,6 +236,7 @@ UNIT
 docker update --restart=unless-stopped "$site-control-plane" >/dev/null
 systemctl daemon-reload
 systemctl enable --now "vxnip-nvke-$site-provider" "vxnip-nvke-$site-enrollment" "vxnip-nvke-$site-api"
+systemctl enable --now "vxnip-nvke-$site-identity-recovery.timer"
 wait_port() {
     local ip=$1 port=$2
     for attempt in $(seq 1 12); do
