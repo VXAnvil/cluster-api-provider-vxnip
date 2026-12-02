@@ -100,6 +100,9 @@ class PreflightTests(unittest.TestCase):
                 "reset_kubernetes": lambda mode: operations.append(("reset",)),
                 "pwd": SimpleNamespace(getpwnam=lambda _: SimpleNamespace(pw_gid=123)),
                 "os": SimpleNamespace(chown=lambda *args: None),
+                "identity_status": lambda *args: {"ready": True},
+                "PLYMOUTH_UNIT": root / "no-plymouth",
+                "IDENTITY_STATE": root / "identity.json",
             }):
                 plan = {
                     "unit": "nke-agent.service", "providerID": f"vxnip://{uid}", "nodeIP": "10.0.0.54",

@@ -13,6 +13,8 @@ import shutil
 import subprocess
 import sys
 import syslog
+import tempfile
+import time
 
 ROOT = Path("/var/lib/vxnip-kubeadm")
 STATE = ROOT / "current.json"
@@ -42,6 +44,16 @@ NVKE_WORKER_RUNTIME_UNIT = Path("/etc/systemd/system/vxnip-nvke-containerd.servi
 NVKE_WORKER_RUNTIME_SOCKET = Path("/run/vxnip-nvke-containerd/containerd.sock")
 RECOVERY_SERVICE = Path("/etc/systemd/system/vxnip-nvke-allocation-recovery.service")
 RECOVERY_TIMER = RECOVERY_SERVICE.with_suffix(".timer")
+IDENTITY_STATE = ROOT / "identity.json"
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+PLYMOUTH_UNIT = Path("/usr/lib/systemd/system/plymouth-quit-wait.service")
+PLYMOUTH_DROPIN = Path("/etc/systemd/system/plymouth-quit-wait.service.d/90-vxnip-timeout.conf")
+PLYMOUTH_TIMEOUT = """[Service]
+# A headless worker must not wait indefinitely for the boot splash.
+ExecStart=
+ExecStart=-/bin/sh -c '/usr/bin/timeout --kill-after=2s 30s /usr/bin/plymouth --wait || exec /usr/bin/timeout --kill-after=2s 5s /usr/bin/plymouth quit'
+TimeoutStartSec=40s
+"""
 NVKE_KUBEADM_FILES = (
     "patches/kube-apiserver-base-graceful-shutdown+merge.yaml",
     "patches/kubeletconfiguration0+merge.yaml",
@@ -165,6 +177,117 @@ def systemctl(*args):
     )
 
 
+def install_boot_wait_timeout():
+    if not PLYMOUTH_UNIT.is_file():
+        return
+    if PLYMOUTH_DROPIN.is_symlink():
+        raise HelperError("Plymouth recovery drop-in must not be a symlink")
+    if PLYMOUTH_DROPIN.exists():
+        meaningful = lambda text: [line.strip() for line in text.splitlines()
+                                   if line.strip() and not line.strip().startswith("#")]
+        if meaningful(PLYMOUTH_DROPIN.read_text()) != meaningful(PLYMOUTH_TIMEOUT):
+            raise HelperError("existing Plymouth recovery drop-in differs; inspect before replacing it")
+        return
+    PLYMOUTH_DROPIN.parent.mkdir(parents=True, exist_ok=True)
+    PLYMOUTH_DROPIN.write_text(PLYMOUTH_TIMEOUT)
+    PLYMOUTH_DROPIN.chmod(0o644)
+
+
+def identity_command(args, timeout=10):
+    return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+
+
+def identity_status(uid, state):
+    if not state or state.get("phase") != "complete" or not state.get("spire"):
+        raise HelperError("identity recovery requires a completed SPIRE-backed NVKE allocation")
+    config = SPIRE_CONFIG.read_text()
+    domain = re.search(r'\btrust_domain\s*=\s*"([a-zA-Z0-9.-]+)"', config)
+    normalized = " ".join(" ".join(line for line in config.splitlines()
+                                     if not line.strip().startswith("#")).split())
+    if not domain or not SPIRE_JOIN_TOKEN.fullmatch(normalized):
+        raise HelperError("identity recovery requires the supported join-token profile")
+    fetched = identity_command([
+        "/usr/local/bin/spire-agent", "api", "fetch", "x509", "-timeout", "2s",
+        "-socketPath", "/tmp/spire-agent/public/api.sock",
+    ], 5)
+    ids = set(re.findall(r"spiffe://[a-zA-Z0-9.-]+/host/[0-9a-f-]{36}(?![0-9a-z/-])", fetched.stdout))
+    binding = json.loads(IDENTITY_STATE.read_text()) if IDENTITY_STATE.exists() else None
+    if binding and binding.get("uid") != uid:
+        raise HelperError("SPIRE identity belongs to another allocation")
+    ready = fetched.returncode == 0 and len(ids) == 1
+    if ready:
+        spiffe_id = ids.pop()
+        if not spiffe_id.startswith("spiffe://" + domain.group(1) + "/host/"):
+            raise HelperError("SPIRE workload trust domain differs")
+        if binding and binding.get("spiffeID") != spiffe_id:
+            raise HelperError("SPIRE host identity changed")
+        if not binding:
+            binding = {"uid": uid, "spiffeID": spiffe_id}
+            temporary = IDENTITY_STATE.with_suffix(".next")
+            temporary.write_text(json.dumps(binding))
+            temporary.chmod(0o600)
+            temporary.replace(IDENTITY_STATE)
+    invocation = identity_command([
+        "systemctl", "show", "spire-agent.service", "--property=InvocationID", "--value",
+    ]).stdout.strip()
+    messages = ""
+    if re.fullmatch(r"[0-9a-f]{32}", invocation):
+        messages = identity_command([
+            "journalctl", "-b", "-u", "spire-agent.service", "_SYSTEMD_INVOCATION_ID=" + invocation,
+            "-n", "90", "--no-pager", "-o", "cat",
+        ]).stdout
+    expired = "SVID is expired" in messages
+    spent = "join token does not exist or has already been used" in messages
+    return {"ownerUID": uid, "bootID": BOOT_ID.read_text().strip(),
+            "spiffeID": binding.get("spiffeID") if binding else None, "ready": ready,
+            "expired": expired, "consumedToken": spent,
+            "recoverable": not ready and expired and spent and binding is not None}
+
+
+def recover_identity(uid, state, request):
+    before = identity_status(uid, state)
+    if request.get("bootID") != before["bootID"] or request.get("spiffeID") != before["spiffeID"]:
+        raise HelperError("SPIRE recovery boot or host identity changed")
+    if before["ready"]:
+        return {"changed": False, "status": before}
+    if not before["recoverable"]:
+        raise HelperError("expired SPIRE identity and consumed token were not confirmed")
+    token = request.get("token")
+    if not isinstance(token, str) or not re.fullmatch(r"[a-zA-Z0-9_.:-]{20,200}", token):
+        raise HelperError("invalid SPIRE recovery token")
+    original = SPIRE_CONFIG.read_text()
+    updated, count = re.subn(r'\bjoin_token\s*=\s*"[a-zA-Z0-9_.:-]+"',
+                             'join_token = "' + token + '"', original)
+    if count != 1:
+        raise HelperError("expected one SPIRE join token")
+    backup = ROOT / ("identity-before-" + str(time.time_ns()) + ".conf")
+    backup.write_text(original)
+    backup.chmod(0o600)
+    fd, name = tempfile.mkstemp(dir=SPIRE_CONFIG.parent, prefix=".identity-recovery-")
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "w") as output:
+            output.write(updated)
+            output.flush()
+            os.fsync(output.fileno())
+        os.chown(temporary, 0, pwd.getpwnam("spire").pw_gid)
+        temporary.chmod(0o640)
+        temporary.replace(SPIRE_CONFIG)
+    finally:
+        temporary.unlink(missing_ok=True)
+    systemctl("restart", "spire-agent.service")
+    for _ in range(20):
+        if identity_status(uid, state)["ready"]:
+            break
+        time.sleep(1)
+    else:
+        raise HelperError("SPIRE recovery did not complete; inspect root-only backup and journal")
+    systemctl("restart", state["unit"])
+    if Path("/etc/kubernetes/kubelet.conf").is_file():
+        systemctl("start", "kubelet.service")
+    return {"changed": True, "status": identity_status(uid, state)}
+
+
 def nvke_plan_files(uid, plan):
     unit = plan["unit"]
     if unit not in AGENT_ENV or plan["providerID"] != "vxnip://" + uid:
@@ -249,6 +372,7 @@ WantedBy=timers.target
             stream.write(content)
         temporary.chmod(0o644)
         temporary.replace(path)
+    install_boot_wait_timeout()
     systemctl("daemon-reload")
     systemctl("enable", RECOVERY_TIMER.name)
 
@@ -292,12 +416,15 @@ def apply_nvke(uid, state, plan):
             os.chown(tmp, 0, pwd.getpwnam("spire").pw_gid)
         tmp.chmod(mode)
         tmp.replace(path)
+    install_boot_wait_timeout()
     systemctl("daemon-reload")
     if metadata["spire"]:
         systemctl("restart", "spire-agent.service")
     systemctl("restart", unit)
     install_nvke_recovery(metadata)
     save_state(uid, "complete", **metadata)
+    if metadata["spire"]:
+        identity_status(uid, {"phase": "complete", **metadata})
 
 
 def reset(uid, state, mode):
@@ -306,6 +433,10 @@ def reset(uid, state, mode):
     if not state:
         return
     if mode == "nvke":
+        if IDENTITY_STATE.exists():
+            if json.loads(IDENTITY_STATE.read_text()).get("uid") != uid:
+                raise HelperError("another allocation owns the SPIRE identity binding")
+            IDENTITY_STATE.unlink()
         if RECOVERY_TIMER.is_file():
             systemctl("disable", "--now", RECOVERY_TIMER.name)
         if RECOVERY_SERVICE.is_file():
@@ -365,7 +496,7 @@ def main():
         if state and state["uid"] != uid:
             raise HelperError("another allocation owns this host")
         action = request["action"]
-        mode = "nvke" if action in {"apply-nvke", "reset-nvke"} else "kubeadm"
+        mode = "nvke" if action in {"apply-nvke", "reset-nvke", "identity-status", "identity-recover"} else "kubeadm"
         if state and state.get("mode", "kubeadm") != mode:
             raise HelperError("allocation bootstrap mode changed")
         if action == "apply":
@@ -374,6 +505,10 @@ def main():
             apply_nvke(uid, state, request["agent"])
         elif action in {"reset", "reset-nvke"}:
             reset(uid, state, mode)
+        elif action == "identity-status":
+            print(json.dumps(identity_status(uid, state)))
+        elif action == "identity-recover":
+            print(json.dumps(recover_identity(uid, state, request)))
         else:
             raise HelperError("unknown action")
 
