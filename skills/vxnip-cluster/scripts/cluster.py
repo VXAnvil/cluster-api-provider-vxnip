@@ -229,9 +229,18 @@ def select_networks(nodes, requested):
     return result
 
 
+def runtime_files():
+    files = {p.name: p for p in HERE.iterdir() if p.suffix in ('.py', '.sh')}
+    # A source checkout and the portable archive ship the same installer helpers.
+    for name in ('install-nvke-docker-gpu.sh', 'configure-vxnip-manager-network.sh'):
+        if name not in files:
+            files[name] = HERE.parents[2] / 'scripts' / name
+    return files
+
+
 def runtime_hashes():
-    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in sorted(HERE.iterdir()) if p.suffix in ('.py', '.sh')}
+    return {name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for name, path in sorted(runtime_files().items())}
 
 
 def workload_name(site):
@@ -240,7 +249,7 @@ def workload_name(site):
 
 
 def make_plan(config, get_facts=None):
-    if set(config) - {'site', 'manager', 'workers', 'networks', 'mode', 'network_mode', 'existing', 'artifact_mode', 'egress'}:
+    if set(config) - {'site', 'manager', 'workers', 'networks', 'mode', 'network_mode', 'existing', 'artifact_mode', 'egress', 'worker_count'}:
         raise ValueError('Unknown connection configuration fields')
     egress_targets = egress_probe.targets(config.get('egress'))
     mode, network_mode = config.get('mode', 'create'), config.get('network_mode', 'lan')
@@ -257,8 +266,15 @@ def make_plan(config, get_facts=None):
     if not re.fullmatch(r'vxnip-[a-z0-9](?:[a-z0-9-]{0,18}[a-z0-9])?', site):
         raise ValueError('Pinned runtimes require a short vxnip-* site name')
     workers = config.get('workers', [])
-    if not isinstance(workers, list) or not workers:
-        raise ValueError('At least one worker is required')
+    if not isinstance(workers, list):
+        raise ValueError('workers must be a list of SSH targets')
+    worker_count = config.get('worker_count', len(workers))
+    if type(worker_count) is not int or worker_count < 0:
+        raise ValueError('worker_count must be a non-negative integer')
+    if worker_count != len(workers):
+        raise ValueError('worker_count must match the number of worker SSH targets')
+    if not workers and (mode != 'create' or 'worker_count' not in config):
+        raise ValueError('At least one worker is required unless create explicitly sets worker_count to 0')
     discovered, blockers = [], []
     for role, target in [('manager', config['manager']), *[('worker', w) for w in workers]]:
         try:
@@ -318,16 +334,21 @@ def make_plan(config, get_facts=None):
             for i, node in enumerate(workers):
                 arch = node['facts']['arch']
                 artifacts.setdefault(arch, {'delivery': 'direct-download', 'asset': catalog['assets']['node-' + arch]})
-            changes = ['Download and verify the pinned prebuilt manager/node runtimes; never fall back to a source build',
+            runtime_roles = 'manager and node' if workers else 'manager'
+            changes = [f'Download and verify the pinned prebuilt {runtime_roles} runtimes; never fall back to a source build',
                        'Install runtime prerequisites; no Go/compiler/image build on user machines']
-        changes += ['Create new management and workload control plane; do not adopt existing allocations',
-                    'Prepare VM or isolated bare-metal runtime and append a scoped Provider SSH key',
-                    'Register/allocate only the planned hosts and verify network/identity',
-                    'In LAN mode, retain the planned API /32 route across NVKE network reconfiguration',
-                    'Preserve existing worker Docker containers, shared runtime, driver and network interfaces']
-        if network_mode == 'tailscale':
-            changes += ['Merge API/SPIRE route advertisements without SNAT; accept routes on workers',
-                        'Require externally approved tailnet routes/grants; derive OVN MTU from all peer routes']
+        changes.append('Create new management and workload control plane; do not adopt existing allocations')
+        if workers:
+            changes += ['Prepare VM or isolated bare-metal runtime and append a scoped Provider SSH key',
+                        'Register/allocate only the planned hosts and verify network/identity',
+                        'Preserve existing worker Docker containers, shared runtime, driver and network interfaces']
+            if network_mode == 'tailscale':
+                changes += ['Merge API/SPIRE route advertisements without SNAT; accept routes on workers',
+                            'Require externally approved tailnet routes/grants; derive OVN MTU from all peer routes']
+            else:
+                changes.append('Retain the planned API /32 route across NVKE network reconfiguration')
+        else:
+            changes.append('Stage the control plane with zero workers and defer worker routes, Tailscale advertisements and enrollment')
         for node in workers:
             if node['preparation']:
                 changes.append(node['ssh'] + ': explicitly prepare ' + ', '.join(node['preparation']) + '; preserve files and shared services')
@@ -338,10 +359,10 @@ def make_plan(config, get_facts=None):
         if any(w['kind'] == 'baremetal' for w in workers):
             changes.append('Persist scoped local-gateway Pod forwarding through the actual host uplink; preserve Docker policy and OVN SNAT')
         changes.append('Verify external DNS, numeric TCP and certificate-validated HTTPS from every workload node')
-        changes.append('Export private site-bound nvkectl/workload-kubectl clients; name pools worker-1, worker-2, ... independently of hardware')
+        changes.append('Export private site-bound nvkectl/workload-kubectl clients')
     return {'version': 4, 'created': int(time.time()), 'site': site, 'release': RELEASE,
             'workload_cluster': workload_name(site) if mode == 'create' else existing['cluster'],
-            'manager': manager, 'workers': workers, 'networks': networks,
+            'manager': manager, 'worker_count': worker_count, 'workers': workers, 'networks': networks,
             'runtime': runtime_hashes(), 'execution': 'observe-existing' if mode == 'existing' else 'mixed-docker-control-plane',
             'mode': mode, 'network_mode': network_mode, 'artifact_mode': artifact_mode, 'egress': egress_targets,
             'manager_asset': manager_asset, 'artifacts': artifacts, 'existing': existing, 'changes': changes}
@@ -387,8 +408,9 @@ def upload_runtime(node, plan):
     initialize(target, root, digest(plan))
     with tempfile.TemporaryFile() as archive:
         with tarfile.open(fileobj=archive, mode='w') as tar:
+            files = runtime_files()
             for name in plan['runtime']:
-                tar.add(HERE / name, arcname=name, recursive=False)
+                tar.add(files[name], arcname=name, recursive=False)
         archive.seek(0)
         remote(target, 'sudo -n tar -xf - -C ' + shlex.quote(root + '/runtime'), archive.read())
     settings = {'plan': plan, 'node': node, 'root': root}
@@ -516,8 +538,10 @@ def apply(plan, state):
         if manager.get('preserve_containers'):
             run_step(state, 'protect-manager', lambda: phase(manager, plan, 'protect', log))
         manager_steps = ('fetch-manager', 'prepare-manager', 'load-manager') if plan.get('artifact_mode', 'release') == 'release' else ('build',)
-        for name in (*manager_steps, 'management', 'control-plane', 'handoff'):
+        for name in (*manager_steps, 'management', 'control-plane'):
             run_step(state, name, lambda name=name: phase(manager, plan, name, log))
+        if plan['workers']:
+            run_step(state, 'handoff', lambda: phase(manager, plan, 'handoff', log))
         for i, worker in enumerate(plan['workers']):
             run_step(state, f'upload-worker-{i}', lambda worker=worker: upload_runtime(worker, plan))
             run_step(state, f'transfer-worker-{i}', lambda worker=worker: transfer(manager, worker, plan, log))
@@ -545,7 +569,8 @@ def apply(plan, state):
                 run_step(state, f'gpu-worker-{i}', lambda worker=worker: phase(worker, plan, 'gpu-worker', log))
             if worker['kind'] == 'baremetal':
                 phase(worker, plan, 'check-protected', log)
-        run_step(state, 'join', lambda: phase(manager, plan, 'join', log))
+        if plan['workers']:
+            run_step(state, 'join', lambda: phase(manager, plan, 'join', log))
         for worker in plan['workers']:
             if worker['kind'] == 'baremetal':
                 phase(worker, plan, 'egress-check', log)

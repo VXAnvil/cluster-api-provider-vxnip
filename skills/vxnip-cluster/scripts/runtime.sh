@@ -73,9 +73,18 @@ control-plane)
         [[ $mtu =~ ^[0-9]+$ && $mtu -ge 576 ]]
         (( mtu >= min_mtu )) || min_mtu=$mtu
     done
+    installer=$provider/scripts/install-nvke-docker-gpu.sh
+    if [[ -z $WORKER_IPS ]]; then
+        # Use the skill's reviewed installer with the verified bundle's helper and image.
+        installer=$ROOT/runtime/install-nvke-docker-gpu.sh
+        export VXNIP_PROVIDER_ROOT=$provider
+        # Reserve the overlay allowance against the common 1280-byte tailnet MTU.
+        min_mtu=$(python3 "$provider/scripts/vxnip-network.py" --peer 1.1.1.1 --mtu-only)
+        (( min_mtu <= 1180 )) || min_mtu=1180
+    fi
     export OVN_MTU=$min_mtu
-    bash "$provider/scripts/install-nvke-docker-gpu.sh" check-control-plane "$layout" "$tenant"
-    bash "$provider/scripts/install-nvke-docker-gpu.sh" control-plane "$layout" "$tenant"
+    bash "$installer" check-control-plane "$layout" "$tenant"
+    bash "$installer" control-plane "$layout" "$tenant"
     # The existing installer scopes firewall rules to a single worker. Give each
     # additional peer its own immutable recovery unit instead of assuming LAN access.
     read -r -a peers <<<"$WORKER_IPS"

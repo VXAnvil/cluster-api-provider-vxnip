@@ -50,6 +50,8 @@ The corresponding private connection file is:
 }
 ```
 
+Set `worker_count` to the number of worker SSH targets, or omit it to infer the count from the list. In create mode, explicitly use `"worker_count": 0` with an empty or omitted `workers` list to start just the management site and Docker workload control plane. Worker networking and enrollment are deferred.
+
 Worker architecture and addresses are discovered; omitted `network_mode` means `lan`. Final acceptance still checks node identities, readiness, Pod connectivity and Service DNS/HTTP.
 
 The caller needs macOS/Linux, Python 3.10+, OpenSSH and network access to those machines. A skill upload alone does not supply terminal/SSH access. Trusted SSH configuration supplies authentication; do not paste private keys/passwords into chat. For optional Tailscale mode, device authentication and tailnet route/grant approval use the user's account. The default release path downloads prebuilt runtimes and installs runtime prerequisites. If a download fails, resume the same plan after fixing connectivity; no silent source-build fallback runs. Only explicit developer source builds can take hours.

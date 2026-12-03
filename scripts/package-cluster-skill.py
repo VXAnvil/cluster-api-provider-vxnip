@@ -26,6 +26,8 @@ def package(output, development=False):
             if path.is_symlink() or not path.is_file():
                 raise ValueError('Invalid runtime file: ' + str(path))
             archive.write(path, str(Path('vxnip-cluster') / path.relative_to(source)))
+        for name in ('install-nvke-docker-gpu.sh', 'configure-vxnip-manager-network.sh'):
+            archive.write(source.parents[1] / 'scripts' / name, 'vxnip-cluster/scripts/' + name)
     checksum = hashlib.sha256(output.read_bytes()).hexdigest()
     output.with_suffix(output.suffix + '.sha256').write_text(checksum + '  ' + output.name + '\n')
     return checksum

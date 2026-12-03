@@ -6,11 +6,19 @@ fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 phase=$1
 layout=$(realpath "$2")
 state=$(realpath -m "$3")
-repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=${VXNIP_PROVIDER_ROOT:-$(cd "$script_dir/.." && pwd)}
 # Both operators supply the same trusted, local shell configuration.
 source "$layout"
 : "${CLUSTER:?}" "${MANAGER_IP:?}" "${LAN_CIDR:?}" "${DOCKER_CIDR:?}" "${CP_IP:?}"
-: "${POD_CIDR:?}" "${SERVICE_CIDR:?}" "${WORKER_IP:?}" "${WORKER_GATEWAY:?}"
+: "${POD_CIDR:?}" "${SERVICE_CIDR:?}" "${WORKER_GATEWAY:?}"
+case $phase in
+    check-control-plane|control-plane)
+        : "${WORKER_IP?Set WORKER_IP explicitly (empty for a control-plane-only layout)}"
+        [[ -n $WORKER_IP || -n ${OVN_MTU:-} ]] || fail "Set OVN_MTU for a control-plane-only layout."
+        ;;
+    *) : "${WORKER_IP:?}" ;;
+esac
 [[ $CLUSTER =~ ^vxnip-[a-z0-9]([a-z0-9-]{0,20}[a-z0-9])?$ ]] || fail "Choose a unique vxnip-* name."
 network="$CLUSTER-routed"
 container="$CLUSTER-control-plane"
@@ -64,7 +72,8 @@ import subprocess
 import sys
 
 role, bridge, manager, lan, docker, cp, pod, service, worker, gateway = sys.argv[1:]
-manager, cp, worker, gateway = map(IPv4Address, (manager, cp, worker, gateway))
+manager, cp, gateway = map(IPv4Address, (manager, cp, gateway))
+worker = IPv4Address(worker) if worker else None
 networks = [IPv4Network(cidr) for cidr in (lan, docker, pod, service)]
 lan, docker, pod, service = networks
 private = [IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
@@ -74,7 +83,7 @@ if any(a.overlaps(b) for a, b in combinations(networks, 2)):
     sys.exit("LAN, Docker, Pod and Service CIDRs overlap.")
 if manager not in lan or cp not in docker or cp <= docker.network_address + 1 or cp == docker.broadcast_address:
     sys.exit("Manager/CP addresses do not match the LAN and Docker subnets.")
-if worker == manager or any(addr in net for addr in (worker, gateway) for net in (docker, pod, service)):
+if worker == manager or any(addr in net for addr in (worker, gateway) if addr is not None for net in (docker, pod, service)):
     sys.exit("Worker address or gateway conflicts with the layout.")
 routes = json.loads(subprocess.check_output(["ip", "-j", "-4", "route", "show", "table", "main"]))
 for route in routes:
@@ -226,7 +235,7 @@ control_plane() {
         docker network create --label "$marker=$CLUSTER" --subnet "$DOCKER_CIDR" \
             -o com.docker.network.bridge.gateway_mode_ipv4=routed "$network"
     fi
-    privilege bash "$repo/scripts/configure-vxnip-manager-network.sh" --install "$layout"
+    privilege bash "$script_dir/configure-vxnip-manager-network.sh" --install "$layout"
     if ! docker container inspect "$container" >/dev/null 2>&1; then
         if [[ -z ${CP_IMAGE:-} ]]; then
         context=$(mktemp -d "$state/build.XXXXXXXX")

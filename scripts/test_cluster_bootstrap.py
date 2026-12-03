@@ -302,6 +302,39 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(len(plan['networks']), 3)
         self.assertEqual(plan['release'], cluster.RELEASE)
 
+    def test_worker_count_rejects_invalid_values_and_mismatched_targets(self):
+        for count in (-1, True, 1.0, '1', 2, 0):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, 'worker_count'):
+                cluster.make_plan(dict(self.config, worker_count=count))
+        self.assertEqual(self.plan()['worker_count'], 1)
+
+    def test_zero_worker_release_plan_and_apply_defer_worker_phases(self):
+        self.config.update(artifact_mode='release', worker_count=0, workers=[])
+        actions = []
+        for network_mode in ('lan', 'tailscale'):
+            self.config['network_mode'] = network_mode
+            manager = self.machines['manager']
+            manager.update(tailscale='100.64.0.10', tailscale_state='Running')
+            manager['addresses'] = [dict(manager['addresses'][0], ifname='eth0'),
+                                    {'ifname': 'tailscale0', 'addr_info': []}]
+            with self.subTest(network_mode=network_mode):
+                plan = self.plan()
+                self.assertEqual(plan['worker_count'], 0)
+                self.assertEqual(plan['artifacts'], {})
+                self.assertEqual(settings.values({'plan': plan, 'node': plan['manager'],
+                                                  'root': '/test'})['WORKER_IP'], '')
+                actions.clear()
+                state = self.state / network_mode
+                state.mkdir()
+                result = json.dumps({'ready': True, 'plan_digest': cluster.digest(plan)}).encode()
+                with patch.object(cluster, 'probe', side_effect=lambda alias: copy.deepcopy(self.machines[alias])), \
+                        patch.object(cluster, 'upload_runtime'), \
+                        patch.object(cluster, 'phase', side_effect=lambda node, plan, name, log: actions.append(name)), \
+                        patch.object(cluster, 'remote', return_value=result):
+                    cluster.apply(plan, state)
+                self.assertEqual(actions, ['fetch-manager', 'prepare-manager', 'load-manager',
+                                           'management', 'control-plane', 'client', 'verify'])
+
     def test_default_lan_release_prepares_every_mixed_worker_without_tailscale(self):
         # No source-build override, Tailscale executable, prefs or interface.
         self.config.pop('artifact_mode')
