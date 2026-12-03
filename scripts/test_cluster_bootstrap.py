@@ -8,12 +8,14 @@ import sys
 import tempfile
 import subprocess
 import stat
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
 
 RUNTIME = Path(__file__).resolve().parents[1] / 'skills/vxnip-cluster/scripts'
 sys.path.insert(0, str(RUNTIME))
+import client  # noqa: E402
 import cluster  # noqa: E402
 import reconcile  # noqa: E402
 import verify  # noqa: E402
@@ -631,6 +633,30 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn('completed.management', call.call_args.args[1])
         self.assertIn('flock -n', call.call_args.args[1])
 
+    def test_client_creates_private_parents_for_the_manager_account(self):
+        account = SimpleNamespace(pw_dir=str(self.state), pw_uid=12345, pw_gid=12345)
+        expected = [self.state / '.config', self.state / '.config/vxnip', self.state / '.config/vxnip/sites']
+        with patch.object(client.os, 'chown') as chown:
+            output = client.prepare_client_parents(account)
+        self.assertEqual(output, expected[-1])
+        self.assertEqual([call.args[0] for call in chown.call_args_list], expected)
+        self.assertTrue(all(call.args[1:] == (12345, 12345) for call in chown.call_args_list))
+        self.assertTrue(all(stat.S_IMODE(path.stat().st_mode) == 0o700 for path in expected))
+
+    def test_client_repairs_root_owned_vxnip_parents_only(self):
+        config = self.state / '.config'
+        sites = config / 'vxnip/sites'
+        sites.mkdir(parents=True)
+        account = SimpleNamespace(pw_dir=str(self.state), pw_uid=12345, pw_gid=12345)
+
+        def ownership(path):
+            return SimpleNamespace(st_uid=12345 if path == config else 0, st_mode=stat.S_IFDIR | 0o700)
+
+        with patch.object(Path, 'lstat', autospec=True, side_effect=ownership), \
+                patch.object(client.os, 'chown') as chown:
+            self.assertEqual(client.prepare_client_parents(account), sites)
+        self.assertEqual([call.args[0] for call in chown.call_args_list], [sites.parent, sites])
+
     def test_package_has_no_site_state_or_unrelated_files(self):
         script = Path(__file__).parent / 'package-cluster-skill.py'
         spec = importlib.util.spec_from_file_location('package_skill', script)
@@ -642,6 +668,10 @@ class BootstrapTests(unittest.TestCase):
             self.assertIsNone(archive.testzip())
             self.assertIn('vxnip-cluster/SKILL.md', archive.namelist())
             self.assertIn('vxnip-cluster/scripts/public-inputs.sh', archive.namelist())
+            for helper in ('init-nvke-management.sh', 'recover-nvke-identity.py'):
+                self.assertEqual(archive.read('vxnip-cluster/scripts/' + helper),
+                                 cluster.runtime_files()[helper].read_bytes())
+                self.assertIn(helper, cluster.runtime_hashes())
             self.assertTrue(all(name.startswith('vxnip-cluster/') for name in archive.namelist()))
             self.assertFalse(any('__pycache__' in name or 'settings.json' in name for name in archive.namelist()))
 

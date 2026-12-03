@@ -242,7 +242,7 @@ def runtime_files():
     files = {p.name: p for p in HERE.iterdir() if p.suffix in ('.py', '.sh')}
     # A source checkout and the portable archive ship the same installer helpers.
     for name in ('install-nvke-docker-gpu.sh', 'configure-vxnip-manager-network.sh',
-                 'init-nvke-management.sh'):
+                 'init-nvke-management.sh', 'recover-nvke-identity.py'):
         if name not in files:
             files[name] = HERE.parents[2] / 'scripts' / name
     return files

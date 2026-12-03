@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import pwd
 import shlex
+import stat
 import subprocess
 import sys
 
@@ -16,10 +17,30 @@ def wrapper(binary, config, cache, site):
     return '\n'.join(lines) + '\n'
 
 
+def prepare_client_parents(account):
+    config = Path(account.pw_dir) / '.config'
+    vxnip = config / 'vxnip'
+    for directory in (config, vxnip, vxnip / 'sites'):
+        try:
+            directory.mkdir(mode=0o700)
+        except FileExistsError:
+            info = directory.lstat()
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError('Expected a real client directory: ' + str(directory))
+            if info.st_uid == account.pw_uid:
+                continue
+            if directory == config or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+                raise ValueError('Unexpected ownership or permissions on client directory: ' + str(directory))
+        os.chown(directory, account.pw_uid, account.pw_gid, follow_symlinks=False)
+    return vxnip / 'sites'
+
+
 def main(settings):
     root, plan = Path(settings['root']), settings['plan']
     account = pwd.getpwnam(plan['manager']['user'])
-    output = Path(account.pw_dir) / '.config/vxnip/sites' / plan['site']
+    output = prepare_client_parents(account) / plan['site']
+    if output.is_symlink():
+        raise ValueError('Expected a real site directory: ' + str(output))
     bundle = root / 'work' / ('management-runtime' if plan['artifact_mode'] == 'release' else 'management-bundle')
     subprocess.run(['bash', str(bundle / 'provider/scripts/configure-vxnip-client.sh'), str(root / 'site'),
                     str(output), str(root / 'tenant/workload.kubeconfig')], check=True)

@@ -47,6 +47,12 @@ if [[ ${#images[@]} == 4 ]]; then
 fi
 # Read the provider files from the verified bundle when present.
 if [[ -d $bundle/provider ]]; then repo="$bundle/provider"; fi
+identity_helper="$repo/scripts/recover-nvke-identity.py"
+if [[ ! -f $identity_helper ]]; then
+    # A newer skill can supply the helper beside its initializer for an older bundle.
+    identity_helper="$(dirname "$(realpath "$0")")/recover-nvke-identity.py"
+fi
+[[ -f $identity_helper ]] || { echo "Missing NVKE identity recovery helper." >&2; exit 1; }
 for image in "${images[@]}"; do
     [[ $image =~ ^[a-zA-Z0-9./_-]+:[a-zA-Z0-9._-]+$ ]]
 done
@@ -172,7 +178,7 @@ for file in enroll-nvke-vm-worker.sh prepare-nvke-vm-worker.sh configure-nvke-la
     install -m 0755 "$repo/scripts/$file" "$state/worker-bundle/$file"
 done
 install -m 0644 "$repo/scripts/nvke-enrollment-server.py" "$state/nvke-enrollment-server.py"
-install -m 0644 "$repo/scripts/recover-nvke-identity.py" "$state/recover-nvke-identity.py"
+install -m 0644 "$identity_helper" "$state/recover-nvke-identity.py"
 install -d -m 0700 "$state/bin"
 ln -sfn "$bundle/bin/kubectl" "$state/bin/kubectl"
 cat >"$state/bin/ssh" <<EOF
