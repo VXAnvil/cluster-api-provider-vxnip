@@ -179,6 +179,9 @@ func (r *MachineReconciler) reconcileBootstrap(
 		}
 	}
 	if err := r.runBootstrap(ctx, machine, host, request); err != nil {
+		if errors.Is(err, bootstrap.ErrPending) {
+			return ctrl.Result{RequeueAfter: allocationPoll}, nil
+		}
 		return ctrl.Result{}, err
 	}
 	if machine.Spec.ProviderID == "" {
@@ -221,12 +224,19 @@ func (r *MachineReconciler) runBootstrap(ctx context.Context, machine *api.VXNIP
 		return fmt.Errorf("bootstrap runner is unavailable")
 	}
 	request.MachineID, request.OwnerUID = host.Spec.MachineID, string(machine.UID)
-	if err := r.Bootstrap.Run(ctx, host.Spec.SSHTarget, request); err != nil {
+	target := host.Spec.SSHTarget
+	if host.Spec.ConnectionMode == "Agent" {
+		target = "agent:" + host.Name
+	}
+	if err := r.Bootstrap.Run(ctx, target, request); err != nil {
+		if errors.Is(err, bootstrap.ErrPending) {
+			return err
+		}
 		machine.Status.Reason = "BootstrapFailed"
 		if strings.HasPrefix(request.Action, "reset") {
 			machine.Status.Reason = "ResetFailed"
 		}
-		machine.Status.Message = fmt.Sprintf("Remote %s failed. Check the node helper, CRI, agent and SPIRE journals. Allocation ownership is retained.", request.Action)
+		machine.Status.Message = fmt.Sprintf("Node %s failed. Check the local helper, CRI, Agent and SPIRE journals. Allocation ownership is retained.", request.Action)
 		return errors.Join(err, r.updateMachine(ctx, machine, true))
 	}
 	machine.Status.Message = ""

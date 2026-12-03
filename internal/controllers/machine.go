@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -64,6 +65,9 @@ func (r *MachineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 				action = "reset-nvke"
 			}
 			if err := r.runBootstrap(ctx, &machine, &host, bootstrap.Request{Action: action}); err != nil {
+				if errors.Is(err, bootstrap.ErrPending) {
+					return ctrl.Result{RequeueAfter: allocationPoll}, nil
+				}
 				return ctrl.Result{}, err
 			}
 			machine.Status.BootstrapStarted = false

@@ -47,6 +47,21 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 			return ctrl.Result{}, err
 		}
 	}
+	if host.Spec.ConnectionMode == "Agent" {
+		// Only the authenticated outbound heartbeat may publish inventory. Never
+		// fall back to SSH when the agent is offline.
+		if host.Status.ObservedAt == nil || time.Since(host.Status.ObservedAt.Time) > 2*probeInterval {
+			host.Status.DiscoveryReady = false
+			host.Status.DiscoveryReason = "AgentOffline"
+			host.Status.DiscoveryMessage = "Waiting for an authenticated node Agent heartbeat."
+			meta.SetStatusCondition(&host.Status.Conditions, metav1.Condition{
+				Type: "DiscoveryReady", Status: metav1.ConditionFalse, Reason: "AgentOffline",
+				Message: host.Status.DiscoveryMessage, ObservedGeneration: host.Generation,
+			})
+			return ctrl.Result{RequeueAfter: probeInterval}, r.Status().Update(ctx, &host)
+		}
+		return ctrl.Result{RequeueAfter: probeInterval}, nil
+	}
 
 	hardware, err := r.Discovery.Discover(ctx, host.Spec.SSHTarget)
 	host.Status.ObservedGeneration = host.Generation

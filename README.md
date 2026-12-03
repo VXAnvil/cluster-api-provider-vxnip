@@ -6,7 +6,9 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Release: v0.0.3-rc.1](https://img.shields.io/badge/release-v0.0.3--rc.1-orange)](https://github.com/VXAnvil/cluster-api-provider-vxnip/releases/tag/v0.0.3-rc.1)
 
-A Cluster API infrastructure provider for existing Linux machines. VXNIP discovers hosts over SSH, allocates them to Kubernetes clusters, and supports kubeadm bootstrap and NVIDIA NVKE's generic `infra` contract.
+A Cluster API infrastructure provider for existing Linux machines. Nodes can register and report hardware through an outbound HTTPS Agent, receive allocation tasks, and run bootstrap/reset locally. VXNIP supports kubeadm bootstrap and NVIDIA NVKE's generic `infra` contract. Controller SSH control is disabled by default; the older SSH backend requires an explicit compatibility flag.
+
+For existing management sites, follow [outbound Agent enrollment](docs/agent-enrollment.md). A machine owner installs the local service once using administrator privileges. Subsequent registration, inventory, bootstrap and reset require neither a management-side SSH session nor a passwordless sudo rule. Registration adds a machine to inventory; allocation to a workload cluster is a separate operation.
 
 **Status:** experimental NVKE integration, tested against revision `2f31480`. Current focus is stability, compatibility and reproducible setup.
 

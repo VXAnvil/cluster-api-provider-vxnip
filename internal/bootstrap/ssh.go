@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -21,6 +22,9 @@ type Request struct {
 type Runner interface {
 	Run(context.Context, string, Request) error
 }
+
+// ErrPending means a durable Agent task has not yet returned a receipt.
+var ErrPending = errors.New("waiting for node Agent receipt")
 
 type SSH struct{}
 

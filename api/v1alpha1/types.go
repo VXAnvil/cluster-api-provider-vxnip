@@ -43,14 +43,18 @@ func init() {
 }
 
 type VXNIPHostSpec struct {
-	// MachineID is the full machine ID hash reported by the SSH probe.
+	// MachineID is the full machine ID hash reported by the node.
 	// +kubebuilder:validation:Pattern=`^[a-f0-9]{64}$`
 	MachineID string `json:"machineID"`
 
 	// SSHTarget is a trusted OpenSSH destination.
 	// +kubebuilder:validation:Pattern=`^([a-zA-Z0-9_][a-zA-Z0-9_.-]*@)?[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$`
 	// +kubebuilder:validation:MaxLength=255
-	SSHTarget string `json:"sshTarget"`
+	SSHTarget string `json:"sshTarget,omitempty"`
+
+	// ConnectionMode selects outbound Agent control. Empty preserves legacy SSH hosts.
+	// +kubebuilder:validation:Enum=Agent;SSH
+	ConnectionMode string `json:"connectionMode,omitempty"`
 
 	// AllowBootstrap opts a dedicated lab machine into kubeadm bootstrap and reset.
 	AllowBootstrap bool `json:"allowBootstrap,omitempty"`
@@ -74,7 +78,7 @@ type VXNIPHostStatus struct {
 	ObservedAt         *metav1.Time          `json:"observedAt,omitempty"`
 	ObservedGeneration int64                 `json:"observedGeneration,omitempty"`
 	DiscoveryReady     bool                  `json:"discoveryReady,omitempty"`
-	// +kubebuilder:validation:Enum=ProbeFailed;IdentityMismatch;Verified;SSHAuthenticationFailed;SSHHostKeyMismatch;SSHTimeout;SSHUnreachable;RemotePrerequisiteFailed;InventoryInvalid
+	// +kubebuilder:validation:Enum=ProbeFailed;IdentityMismatch;Verified;AgentOffline;SSHAuthenticationFailed;SSHHostKeyMismatch;SSHTimeout;SSHUnreachable;RemotePrerequisiteFailed;InventoryInvalid
 	DiscoveryReason string `json:"discoveryReason,omitempty"`
 	// DiscoveryMessage is a credential-free explanation of the latest probe.
 	// +kubebuilder:validation:MaxLength=512
@@ -88,8 +92,9 @@ type VXNIPHostStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:subresource:status
+// +kubebuilder:validation:XValidation:rule="(has(self.spec.connectionMode) && self.spec.connectionMode == 'Agent') || (has(self.spec.sshTarget) && size(self.spec.sshTarget) > 0)",message="SSH hosts require sshTarget"
 // +kubebuilder:validation:XValidation:rule="self.metadata.name == 'host-' + self.spec.machineID.substring(0, 32)",message="name must be host- followed by the first 32 characters of spec.machineID"
-// +kubebuilder:validation:XValidation:rule="self.spec == oldSelf.spec || (has(oldSelf.spec.managedAddress) && oldSelf.spec.managedAddress && has(self.spec.managedAddress) && self.spec.managedAddress && self.spec.machineID == oldSelf.spec.machineID && has(self.spec.allowBootstrap) == has(oldSelf.spec.allowBootstrap) && (!has(self.spec.allowBootstrap) || self.spec.allowBootstrap == oldSelf.spec.allowBootstrap) && (!has(oldSelf.status) || !has(oldSelf.status.claim)))",message="only an unclaimed managed host can update its address"
+// +kubebuilder:validation:XValidation:rule="self.spec == oldSelf.spec || (has(self.spec.connectionMode) && self.spec.connectionMode == 'Agent' && (!has(oldSelf.spec.connectionMode) || oldSelf.spec.connectionMode != 'Agent') && self.spec.machineID == oldSelf.spec.machineID && has(self.spec.nodeIP) == has(oldSelf.spec.nodeIP) && (!has(self.spec.nodeIP) || self.spec.nodeIP == oldSelf.spec.nodeIP) && has(self.spec.allowBootstrap) == has(oldSelf.spec.allowBootstrap) && (!has(self.spec.allowBootstrap) || self.spec.allowBootstrap == oldSelf.spec.allowBootstrap) && has(self.spec.managedAddress) == has(oldSelf.spec.managedAddress) && (!has(self.spec.managedAddress) || self.spec.managedAddress == oldSelf.spec.managedAddress)) || (has(oldSelf.spec.managedAddress) && oldSelf.spec.managedAddress && has(self.spec.managedAddress) && self.spec.managedAddress && self.spec.machineID == oldSelf.spec.machineID && has(self.spec.connectionMode) == has(oldSelf.spec.connectionMode) && (!has(self.spec.connectionMode) || self.spec.connectionMode == oldSelf.spec.connectionMode) && has(self.spec.allowBootstrap) == has(oldSelf.spec.allowBootstrap) && (!has(self.spec.allowBootstrap) || self.spec.allowBootstrap == oldSelf.spec.allowBootstrap) && (!has(oldSelf.status) || !has(oldSelf.status.claim)))",message="only an idle managed host may change address; SSH hosts may migrate to Agent without changing allocation settings"
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.discoveryReason`
 // +kubebuilder:printcolumn:name="Verified",type=boolean,JSONPath=`.status.discoveryReady`
 // +kubebuilder:printcolumn:name="Claim",type=string,JSONPath=`.status.claim.name`

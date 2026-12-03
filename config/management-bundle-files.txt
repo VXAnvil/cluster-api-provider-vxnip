@@ -39,6 +39,11 @@ examples/nvke-docker-gpu.env.example
 internal/discovery/probe.py
 scripts/init-nvke-management.sh
 scripts/issue-nvke-enrollment.sh
+scripts/issue-agent-invitation.py
+scripts/install-agent-manager.sh
+scripts/install-node-agent.sh
+scripts/prepare-agent-node.sh
+scripts/vxnip-node-agent.py
 scripts/nvke-enrollment-server.py
 scripts/recover-nvke-identity.py
 scripts/enroll-nvke-vm-worker.sh

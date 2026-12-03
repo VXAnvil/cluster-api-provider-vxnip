@@ -220,6 +220,9 @@ Requires=docker.service
 Environment="PATH=$state/bin:/usr/local/bin:/usr/bin:/bin"
 Environment="KUBECONFIG=$KUBECONFIG"
 Environment=VXNIP_ENABLE_NVKE_INFRA=1
+# This historical creation executor explicitly opts into its SSH backend.
+# Use install-agent-manager.sh and machine-bound invitations for Agent sites.
+Environment=VXNIP_ENABLE_LEGACY_SSH=1
 ExecStart=$bundle/bin/vxnip-controller
 Restart=always
 RestartSec=5

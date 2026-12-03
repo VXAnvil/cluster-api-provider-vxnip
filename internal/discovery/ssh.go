@@ -36,6 +36,14 @@ type Discoverer interface {
 
 type SSH struct{}
 
+// Disabled is the default controller probe. Agent hosts publish inventory over
+// authenticated HTTPS; legacy SSH probing requires an explicit rollout flag.
+type Disabled struct{}
+
+func (Disabled) Discover(context.Context, string) (Hardware, error) {
+	return Hardware{}, fmt.Errorf("legacy SSH control is disabled; enroll the node Agent")
+}
+
 var (
 	destination = regexp.MustCompile(`^([a-zA-Z0-9_][a-zA-Z0-9_.-]*@)?[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$`)
 	machineID   = regexp.MustCompile(`^[a-f0-9]{64}$`)

@@ -16,22 +16,25 @@ mode=$1
 nvidia_runtime=${NVKE_NVIDIA_RUNTIME:-}
 artifacts=$2
 ssh_user=$3
+agent_mode=${VXNIP_PREPARE_AGENT:-0}
 storage_dir=${4:-}
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=SCRIPTDIR/prepare-nvke-worker-common.sh
 source "$repo/scripts/prepare-nvke-worker-common.sh"
-[[ $ssh_user =~ ^[a-z_][a-z0-9_-]*$ ]] || usage
+[[ $agent_mode == 1 || $ssh_user =~ ^[a-z_][a-z0-9_-]*$ ]] || usage
 [[ $EUID == 0 ]] || fail "Run this procedure as root."
 arch=$(dpkg --print-architecture)
 case "$(uname -m):$arch" in
     x86_64:amd64|aarch64:arm64) ;;
     *) fail "Use a native Ubuntu AMD64 or ARM64 host." ;;
 esac
-id "$ssh_user" >/dev/null || fail "SSH user does not exist: $ssh_user"
+if [[ $agent_mode != 1 ]]; then id "$ssh_user" >/dev/null || fail "SSH user does not exist: $ssh_user"; fi
 . /etc/os-release
 [[ $ID == ubuntu && ( $VERSION_ID == 22.04 || $VERSION_ID == 24.04 ) ]] ||
     fail "This lab procedure targets Ubuntu 22.04 and 24.04."
-for tool in python3 ctr visudo ss; do
+tools=(python3 ctr ss)
+if [[ $agent_mode != 1 ]]; then tools+=(visudo); fi
+for tool in "${tools[@]}"; do
     command -v "$tool" >/dev/null || fail "Missing host tool: $tool"
 done
 if [[ -n $nvidia_runtime ]]; then
@@ -152,8 +155,10 @@ fi
 install_checked 0644 "$dir/lib/systemd/system/kubelet.service" /etc/systemd/system/kubelet.service
 install_checked 0644 "$dir/lib/systemd/system/kubelet.service.d/10-kubeadm.conf" /etc/systemd/system/kubelet.service.d/10-kubeadm.conf
 install_checked 0755 "$repo/scripts/vxnip-kubeadm" /usr/local/sbin/vxnip-kubeadm
+if [[ $agent_mode != 1 ]]; then
 write_worker_sudoers "$ssh_user" "$dir/sudoers"
 install_checked 0440 "$dir/sudoers" /etc/sudoers.d/vxnip-nvke-worker
+fi
 
 cat >"$dir/containerd.toml" <<'CONFIG'
 version = 3

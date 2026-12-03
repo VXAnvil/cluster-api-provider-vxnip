@@ -13,6 +13,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	api "github.com/VXAnvil/cluster-api-provider-vxnip/api/v1alpha1"
+	"github.com/VXAnvil/cluster-api-provider-vxnip/internal/agent"
 	"github.com/VXAnvil/cluster-api-provider-vxnip/internal/bootstrap"
 	"github.com/VXAnvil/cluster-api-provider-vxnip/internal/controllers"
 	"github.com/VXAnvil/cluster-api-provider-vxnip/internal/discovery"
@@ -55,11 +56,31 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	host := controllers.HostReconciler{Client: manager.GetClient(), Discovery: discovery.SSH{}}
+	var probe discovery.Discoverer = discovery.Disabled{}
+	var legacy bootstrap.Runner
+	if os.Getenv("VXNIP_ENABLE_LEGACY_SSH") == "1" {
+		probe, legacy = discovery.SSH{}, bootstrap.SSH{}
+	}
+	host := controllers.HostReconciler{Client: manager.GetClient(), Discovery: probe}
 	if err := host.SetupWithManager(manager); err != nil {
 		return err
 	}
-	machine := controllers.MachineReconciler{Client: manager.GetClient(), Bootstrap: bootstrap.SSH{}}
+	namespace := os.Getenv("VXNIP_AGENT_NAMESPACE")
+	if namespace == "" {
+		namespace = "default"
+	}
+	runner := &agent.Runner{Client: manager.GetClient(), Namespace: namespace, Legacy: legacy}
+	if address := os.Getenv("VXNIP_AGENT_LISTEN_ADDR"); address != "" {
+		cert, key := os.Getenv("VXNIP_AGENT_TLS_CERT"), os.Getenv("VXNIP_AGENT_TLS_KEY")
+		if cert == "" || key == "" {
+			return fmt.Errorf("Agent listener requires VXNIP_AGENT_TLS_CERT and VXNIP_AGENT_TLS_KEY")
+		}
+		if err := manager.Add(&agent.Server{Client: manager.GetClient(), Namespace: namespace,
+			Address: address, CertFile: cert, KeyFile: key}); err != nil {
+			return err
+		}
+	}
+	machine := controllers.MachineReconciler{Client: manager.GetClient(), Bootstrap: runner}
 	if err := machine.SetupWithManager(manager); err != nil {
 		return err
 	}

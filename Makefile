@@ -32,6 +32,7 @@ test:
 	PATH="$$KUBEBUILDER_ASSETS:$$PATH" bash -o pipefail -c '$(GO) test -race -count=1 -json -coverprofile=.ci-output/coverage.out ./... | tee .ci-output/go-test.jsonl'
 	$(PYTHON) .github/scripts/verify-go-tests.py .ci-output/go-test.jsonl
 	$(PYTHON) scripts/test_vxnip_kubeadm.py
+	$(PYTHON) scripts/test_node_agent.py
 	$(PYTHON) scripts/test_identity_recovery.py
 	$(PYTHON) scripts/test_management_tools.py
 	$(PYTHON) scripts/test_management_bundle.py
