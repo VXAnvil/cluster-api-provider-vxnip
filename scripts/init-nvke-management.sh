@@ -95,6 +95,15 @@ nodes:
 YAML
     kind create cluster --name "$site" --config "$state/kind.yaml" --image "$node_image" --kubeconfig "$KUBECONFIG" --wait 120s
 fi
+if [[ -n ${VXNIP_CONTROL_PLANE_MEMORY_GIB:-} ]]; then
+    node="$site-control-plane"
+    [[ $(docker inspect --format '{{index .Config.Labels "io.x-k8s.kind.cluster"}}' "$node") == "$site" ]]
+    memory="${VXNIP_CONTROL_PLANE_MEMORY_GIB}g"
+    docker update --memory "$memory" --memory-swap "$memory" "$node"
+    bytes=$((VXNIP_CONTROL_PLANE_MEMORY_GIB * 1024 * 1024 * 1024))
+    [[ $(docker inspect --format '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}' "$node") == "$bytes $bytes" ]] ||
+        { echo "Kind management container memory limits differ from the plan." >&2; exit 1; }
+fi
 if [[ ! -s $KUBECONFIG ]]; then
     kind export kubeconfig --name "$site" --kubeconfig "$KUBECONFIG"
 fi

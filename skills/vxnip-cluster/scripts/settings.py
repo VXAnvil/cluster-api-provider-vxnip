@@ -18,6 +18,7 @@ def values(settings):
             'CP_IP': str(ipaddress.ip_network(networks['docker']).network_address + 20),
             'WORKER_IP': next(iter(worker_ips), ''), 'NODE_IP': settings['node']['address'],
             'WORKER_IPS': ' '.join(worker_ips),
+            'VXNIP_CONTROL_PLANE_MEMORY_GIB': '5' if plan.get('experimental_desktop') else '',
             'ARTIFACT_MODE': plan.get('artifact_mode', 'release'),
             'NETWORK_MODE': plan.get('network_mode', 'lan'), 'WORKER_KIND': settings['node'].get('kind', 'vm'),
             'WORKER_GATEWAY': plan['manager']['address'], 'WORKER_USER': settings['node']['user']}

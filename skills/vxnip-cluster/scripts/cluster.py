@@ -241,7 +241,8 @@ def select_networks(nodes, requested):
 def runtime_files():
     files = {p.name: p for p in HERE.iterdir() if p.suffix in ('.py', '.sh')}
     # A source checkout and the portable archive ship the same installer helpers.
-    for name in ('install-nvke-docker-gpu.sh', 'configure-vxnip-manager-network.sh'):
+    for name in ('install-nvke-docker-gpu.sh', 'configure-vxnip-manager-network.sh',
+                 'init-nvke-management.sh'):
         if name not in files:
             files[name] = HERE.parents[2] / 'scripts' / name
     return files
@@ -364,7 +365,8 @@ def make_plan(config, get_facts=None):
         else:
             changes.append('Stage the control plane with zero workers and defer worker routes, Tailscale advertisements and enrollment')
         if experimental_desktop:
-            changes.append('Use the experimental Ubuntu 26.04 AMD64 manager profile (14 GiB total, 11 GiB available RAM)')
+            changes += ['Use the experimental Ubuntu 26.04 AMD64 manager profile (14 GiB total, 11 GiB available RAM)',
+                        'Limit each control-plane container to 5 GiB RAM without additional container swap']
         for node in workers:
             if node['preparation']:
                 changes.append(node['ssh'] + ': explicitly prepare ' + ', '.join(node['preparation']) + '; preserve files and shared services')

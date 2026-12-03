@@ -226,6 +226,7 @@ control_plane() {
     check_manager
     remember_manager
     local current context hash key host image="${CP_IMAGE:-$container:local}"
+    local memory="${VXNIP_CONTROL_PLANE_MEMORY_GIB:-4}g"
     current=$(get_cluster_id)
     if [[ -n $current ]]; then
         [[ -e $state/cluster-request && $(cat "$state/cluster-request") == "$CLUSTER" ]] ||
@@ -256,11 +257,16 @@ control_plane() {
         fi
         docker run -d --name "$container" --hostname "$container" --label "$marker=$CLUSTER" \
             --restart unless-stopped --privileged --cgroupns private --network "$network" --ip "$CP_IP" \
-            --cpus 3 --memory 4g --memory-swap 4g \
+            --cpus 3 --memory "$memory" --memory-swap "$memory" \
             --mount "type=volume,source=$volume,target=/var" \
             --mount type=bind,source=/lib/modules,target=/lib/modules,readonly \
             --mount "type=bind,source=/boot/config-$(uname -r),target=/boot/config-$(uname -r),readonly" \
             --tmpfs /run --tmpfs /tmp -p '0.0.0.0::6443/tcp' -p '0.0.0.0::15005/tcp' -p '0.0.0.0::6081/udp' "$image"
+    fi
+    if [[ -n ${VXNIP_CONTROL_PLANE_MEMORY_GIB:-} ]]; then
+        local bytes=$((VXNIP_CONTROL_PLANE_MEMORY_GIB * 1024 * 1024 * 1024))
+        [[ $(docker inspect --format '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}' "$container") == "$bytes $bytes" ]] ||
+            fail "Tenant control-plane container memory limits differ from the plan."
     fi
     if [[ -n ${CP_IMAGE:-} ]]; then
         wait_for 30 docker exec "$container" ctr --namespace k8s.io version >/dev/null ||

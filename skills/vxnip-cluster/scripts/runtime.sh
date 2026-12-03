@@ -14,7 +14,7 @@ WORKER_IPS=''
 # shellcheck source=/dev/null
 source "$root/settings.env"
 ROOT=$root
-export CLUSTER WORKER_IP
+export CLUSTER WORKER_IP VXNIP_CONTROL_PLANE_MEMORY_GIB
 work=$ROOT/work
 bundle=$work/management-bundle
 if [[ $ARTIFACT_MODE == release ]]; then bundle=$work/management-runtime; fi
@@ -56,7 +56,11 @@ build)
     bash "$ROOT/runtime/public-inputs.sh" "$work"
     ;;
 management)
-    bash "$provider/scripts/init-nvke-management.sh" "$bundle" "$site_state" "$MANAGER_IP" "$LAN_CIDR" "$SITE"
+    initializer=$provider/scripts/init-nvke-management.sh
+    if [[ -n $VXNIP_CONTROL_PLANE_MEMORY_GIB ]]; then
+        initializer=$ROOT/runtime/init-nvke-management.sh
+    fi
+    bash "$initializer" "$bundle" "$site_state" "$MANAGER_IP" "$LAN_CIDR" "$SITE"
     ;;
 control-plane)
     # This is an explicit part of the reviewed plan on a dedicated management host.

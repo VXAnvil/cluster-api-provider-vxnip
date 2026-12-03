@@ -342,6 +342,8 @@ class BootstrapTests(unittest.TestCase):
                                         cloud_init={'status': 'disabled', 'boot_status_code': 'disabled-by-marker-file'})
         plan = self.plan()
         self.assertTrue(plan['experimental_desktop'])
+        environment = settings.values({'plan': plan, 'node': plan['manager'], 'root': '/test'})
+        self.assertEqual(environment['VXNIP_CONTROL_PLANE_MEMORY_GIB'], '5')
         self.assertEqual(plan['workers'], [])
         self.config['experimental_desktop'] = False
         with self.assertRaisesRegex(ValueError, 'Ubuntu 24.04'):
