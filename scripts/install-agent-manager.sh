@@ -16,6 +16,7 @@ export PATH="$bundle/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin
 export KUBECONFIG="$state/management.kubeconfig"
 control=$state/agent-control
 install -d -m 0700 "$control"
+python3 "$repo/scripts/package-node-installer.py" "$control/node-installer.tar.gz"
 # Validate schema changes before stopping the old controller.
 kubectl apply --dry-run=server -f "$repo/config/crd" >/dev/null
 kubectl apply --dry-run=server -f "$repo/config/crd/nvke" >/dev/null
@@ -41,6 +42,7 @@ Environment=VXNIP_AGENT_NAMESPACE=default
 Environment=VXNIP_AGENT_LISTEN_ADDR=$address:19443
 Environment=VXNIP_AGENT_TLS_CERT=$control/ca.crt
 Environment=VXNIP_AGENT_TLS_KEY=$control/server.key
+Environment=VXNIP_AGENT_INSTALLER_BUNDLE=$control/node-installer.tar.gz
 UNIT
 # These legacy daemons initiate SSH and must not race with Agent enrollment.
 for legacy in "vxnip-nvke-${site[0]}-enrollment.service" "vxnip-nvke-${site[0]}-identity-recovery.timer"; do

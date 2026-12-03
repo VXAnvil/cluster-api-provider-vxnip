@@ -24,6 +24,8 @@ The server certificate is copied to each node's invitation directory as `ca.crt`
 
 ## Enroll a prepared machine
 
+For new nodes, use the one-command installer below. The scoped-directory workflow in this section remains available for prepared nodes and explicit identity-preserving migrations.
+
 Prepare the local container runtime, CNI, kubeadm/NVKE dependencies and root-owned helper first. Existing prepared nodes can install the Agent without resetting their allocation. The initial installer changes neither Kubernetes membership nor the driver/runtime.
 
 For an unallocated machine, the local preparation wrapper uses the pinned worker artifacts and skips Provider SSH keys, SSH users and sudoers rules:
@@ -91,3 +93,40 @@ Revoke an identity by patching `stringData.revoked: 'true'` on `vxnip-agent-<fir
 `VXNIP_ENABLE_LEGACY_SSH=1` explicitly enables the old discovery/helper backend for existing SSH hosts. An Agent host never falls back to it. The historical `init-nvke-management.sh`, enrollment scripts and pinned cluster-creation executor still select that backend explicitly; their published runtime archives have not been rewritten. Use this Agent installer for the new path. New Agent deployments do not need a Provider SSH key or host `NOPASSWD` rule.
 
 Agent control requires the controller's existing Host/status privileges plus Secret get/list/create/update permissions in `VXNIP_AGENT_NAMESPACE` (default `default`). Set `VXNIP_AGENT_LISTEN_ADDR`, `VXNIP_AGENT_TLS_CERT`, and `VXNIP_AGENT_TLS_KEY` when deploying without the supplied systemd installer. Agent HTTP serving runs only on the elected controller leader.
+
+## One-command node installation
+
+Update the manager's controller binary and rerun `install-agent-manager.sh` once. It packages the allowlisted node scripts and pinned runtime manifests, and sets `VXNIP_AGENT_INSTALLER_BUNDLE` to the resulting archive. Existing Agent identities, allocations and TLS trust remain intact. A separately deployed gateway can use `vxnip-agent-server --listen ... --cert ... --key ... --bundle ... --namespace ...` with its management kubeconfig; keep its credential namespace consistent with its controllers.
+
+The administrator now issues an invitation without knowing a node address or machine ID:
+
+```sh
+export KUBECONFIG=/path/to/site/management.kubeconfig
+python3 scripts/issue-agent-invitation.py \
+  --endpoint https://MANAGER:19443 \
+  --ca-file /path/to/site/agent-control/ca.crt
+```
+
+Give the displayed manager address and invitation code to the machine owner through a private channel. Each code belongs to the first machine that claims it. An optional `--output /private/invitation` writes the code to a private file instead of standard output. The code contains the manager certificate fingerprint, so its CA does not need to be copied separately. First use binds the invitation to the node's generated identity and random credential using an atomic Kubernetes update. An unclaimed code expires after 15 minutes; its bound installation can finish or resume for two hours. Reuse by another machine or credential is rejected.
+
+On an unallocated Ubuntu 22.04/24.04 AMD64/ARM64 machine, download the standalone shell entry point from this development branch and run it locally:
+
+```sh
+curl -fL https://raw.githubusercontent.com/VXAnvil/cluster-api-provider-vxnip/codex/agent-enrollment/install-node.sh \
+  -o /tmp/vxnip-install.sh
+sudo bash /tmp/vxnip-install.sh
+```
+
+For a pinned deployment, replace the branch name in that URL with the reviewed full commit ID. The script prompts only for the HTTPS manager address and invitation code; code entry is hidden. This development installer is separate from the older published SSH runtime/skill release.
+
+The installer selects its local address from the route to the manager. A multihomed operator can override it with `--node-ip`. Unattended runs can supply `--server https://MANAGER:19443 --invite-file /private/code`; the invitation is never passed in command arguments or URLs. The installer obtains the manager certificate, verifies its exact SHA-256 fingerprint before sending credentials or downloading code, then enables normal CA/hostname/date verification for HTTPS. A mismatch stops installation without sending the invite.
+
+Node components come from the fixed published NVKE node runtime for that architecture. Separate containerd 2.2.1 and runc 1.3.3 assets come from their official upstream releases and are pinned by SHA-256. All downloads are verified before use; interrupted downloads retain private partial files and resume with validated HTTP byte ranges. The installer uses `/opt/vxnip/runtime` and the dedicated NVKE socket/root, and does not install/restart shared Docker or containerd. Dependencies are installed through Ubuntu's package manager only if missing. Matching libevent library updates required by newly installed OVS dependencies are allowed; package removals and other existing package upgrades are rejected, and automatic service restarts are suppressed. NVIDIA drivers are preserved; this installer does not install GPU drivers or configure a cluster device plugin.
+
+Existing Kubernetes allocations or unknown CNI state are rejected before dependency installation. The preparation configures forwarding and bridge filtering, loads OVS, completes the supported NoCloud profile, and disables only known unused swap files while saving the original fstab. In-use/unknown swap and unknown cloud-init seeds stop with an actionable error. A system container is not a supported fresh-node target; real machines and VMs use the same isolated preparation path.
+
+On success the console reports the registered Host name. This means inventory is ready for allocation, not that Kubernetes membership or the network has already been created. Existing NVKE/SPIRE, workload API and Pod network reachability requirements still apply when a node is allocated.
+
+Installation state and logs are root-only under `/var/lib/vxnip-installer`. Re-running after a network failure preserves identity, downloaded assets and completed steps. A replacement invitation for the same manager keeps the same local credential and downloads. An interrupted privileged preparation is left for inspection instead of blindly replayed; the error identifies the private log. An already registered node reports that it is installed and is not reset/re-enrolled. Never delete installer or Agent state to bypass an existing allocation.
+
+The source of `install-node.sh` is `scripts/node-install.py`; regenerate with `python3 scripts/build-node-install-script.py`. `scripts/test_node_install.py` verifies that the standalone entry point matches its source, as well as architecture selection, certificate rejection, checksums, resume behavior, unsafe archive rejection, existing allocation protection and ambiguous mutation handling.

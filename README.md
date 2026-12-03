@@ -10,6 +10,8 @@ A Cluster API infrastructure provider for existing Linux machines. Nodes can reg
 
 For existing management sites, follow [outbound Agent enrollment](docs/agent-enrollment.md). A machine owner installs the local service once using administrator privileges. Subsequent registration, inventory, bootstrap and reset require neither a management-side SSH session nor a passwordless sudo rule. Registration adds a machine to inventory; allocation to a workload cluster is a separate operation.
 
+The standalone [node installer](install-node.sh) asks for a manager address and invitation code. It detects AMD64/ARM64, verifies the manager's certificate against the invitation, downloads checksum-pinned native components, prepares dependencies and an isolated runtime, and enrolls its locally generated identity. No source checkout, manual machine hash, preinstalled Docker/containerd or invitation directory transfer is required. See [one-command installation](docs/agent-enrollment.md#one-command-node-installation).
+
 **Status:** experimental NVKE integration, tested against revision `2f31480`. Current focus is stability, compatibility and reproducible setup.
 
 ## Capabilities

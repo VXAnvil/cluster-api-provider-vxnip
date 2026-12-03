@@ -76,7 +76,7 @@ func run() error {
 			return fmt.Errorf("Agent listener requires VXNIP_AGENT_TLS_CERT and VXNIP_AGENT_TLS_KEY")
 		}
 		if err := manager.Add(&agent.Server{Client: manager.GetClient(), Namespace: namespace,
-			Address: address, CertFile: cert, KeyFile: key}); err != nil {
+			Address: address, CertFile: cert, KeyFile: key, InstallerBundle: os.Getenv("VXNIP_AGENT_INSTALLER_BUNDLE")}); err != nil {
 			return err
 		}
 	}

@@ -34,6 +34,7 @@ const hostFinalizer = "vxnip.infrastructure.cluster.x-k8s.io/host"
 type Server struct {
 	client.Client
 	Namespace, Address, CertFile, KeyFile string
+	InstallerBundle                       string
 }
 
 type report struct {
@@ -79,6 +80,8 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/agent/enroll", s.enroll)
 	mux.HandleFunc("POST /v1/agent/check-in", s.checkIn)
+	mux.HandleFunc("POST /v1/agent/bootstrap", s.bootstrap)
+	mux.HandleFunc("GET /v1/agent/installer-bundle", s.installerBundle)
 	return mux
 }
 
@@ -125,26 +128,9 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	var invite corev1.Secret
-	key := client.ObjectKey{Namespace: s.Namespace, Name: "vxnip-invite-" + digest([]byte(token(r)))[:40]}
-	if err := s.Get(ctx, key, &invite); err != nil {
-		http.Error(w, "invitation rejected", http.StatusForbidden)
-		return
-	}
-	expires, err := time.Parse(time.RFC3339, string(invite.Data["expires"]))
-	if err != nil || time.Now().After(expires) || string(invite.Data["machineID"]) != body.Hardware.ID {
-		http.Error(w, "invitation expired or machine identity differs", http.StatusForbidden)
-		return
-	}
 	credentialHash := digest([]byte(body.Credential))
-	if bound := string(invite.Data["credentialHash"]); bound != "" && bound != credentialHash {
-		http.Error(w, "invitation already used", http.StatusForbidden)
-		return
-	}
-	// ResourceVersion makes a single invite unusable by two competing identities.
-	invite.Data["credentialHash"] = []byte(credentialHash)
-	if err := s.Update(ctx, &invite); err != nil {
-		http.Error(w, "retry enrollment", http.StatusConflict)
+	if err := s.bindInvitation(ctx, token(r), body); err != nil {
+		http.Error(w, "invitation expired, already used, or identity differs", http.StatusForbidden)
 		return
 	}
 	identity := corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: identityName(body.Hardware.ID), Namespace: s.Namespace},
