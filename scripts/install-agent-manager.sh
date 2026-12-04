@@ -16,7 +16,9 @@ export PATH="$bundle/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin
 export KUBECONFIG="$state/management.kubeconfig"
 control=$state/agent-control
 install -d -m 0700 "$control"
-python3 "$repo/scripts/package-node-installer.py" "$control/node-installer.tar.gz"
+package_args=()
+if [[ -n ${VXNIP_AGENT_NETWORK_PROFILE:-} ]]; then package_args+=(--network-profile "$VXNIP_AGENT_NETWORK_PROFILE"); fi
+python3 "$repo/scripts/package-node-installer.py" "$control/node-installer.tar.gz" "${package_args[@]}"
 # Validate schema changes before stopping the old controller.
 kubectl apply --dry-run=server -f "$repo/config/crd" >/dev/null
 kubectl apply --dry-run=server -f "$repo/config/crd/nvke" >/dev/null

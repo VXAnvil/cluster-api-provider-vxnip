@@ -11,6 +11,8 @@ state=$(realpath -m "$2")
 address=$3
 cidr=$4
 site=$5
+transport=${VXNIP_BOOTSTRAP_TRANSPORT:-legacy-ssh}
+[[ $transport == agent || $transport == legacy-ssh ]]
 repo=$(dirname "$(dirname "$(realpath "$0")")")
 [[ $site =~ ^[a-z][a-z0-9-]{0,31}$ && $site != *- ]]
 python3 - "$address" "$cidr" <<'PY'
@@ -46,13 +48,17 @@ if [[ ${#images[@]} == 4 ]]; then
     [[ -f $bundle/control-plane-image && $(cat "$bundle/control-plane-image") == "${images[3]}" ]]
 fi
 # Read the provider files from the verified bundle when present.
-if [[ -d $bundle/provider ]]; then repo="$bundle/provider"; fi
+if [[ -n ${VXNIP_BOOTSTRAP_PROVIDER_DIR:-} ]]; then
+    repo=$(realpath "$VXNIP_BOOTSTRAP_PROVIDER_DIR")
+elif [[ -d $bundle/provider ]]; then repo="$bundle/provider"; fi
 identity_helper="$repo/scripts/recover-nvke-identity.py"
 if [[ ! -f $identity_helper ]]; then
     # A newer skill can supply the helper beside its initializer for an older bundle.
     identity_helper="$(dirname "$(realpath "$0")")/recover-nvke-identity.py"
 fi
-[[ -f $identity_helper ]] || { echo "Missing NVKE identity recovery helper." >&2; exit 1; }
+if [[ $transport == legacy-ssh ]]; then
+    [[ -f $identity_helper ]] || { echo "Missing NVKE identity recovery helper." >&2; exit 1; }
+fi
 [[ -f $repo/deploy/vxnip/nvke-deploy.yaml ]] ||
     { echo "This management bundle predates deploy/vxnip; use a newer one." >&2; exit 1; }
 for image in "${images[@]}"; do
@@ -115,6 +121,10 @@ fi
 if [[ ! -s $KUBECONFIG ]]; then
     kind export kubeconfig --name "$site" --kubeconfig "$KUBECONFIG"
 fi
+if [[ -n ${VXNIP_MANAGEMENT_MEMORY_LIMIT:-} ]]; then
+    [[ $transport == agent && $VXNIP_MANAGEMENT_MEMORY_LIMIT == 4g ]]
+    docker update --memory 4g --memory-swap 4g --cpus 3 "$site-control-plane" >/dev/null
+fi
 [[ $(kubectl config current-context) == "kind-$site" ]]
 for image in "${images[@]}"; do
     if ! docker image inspect "$image" >/dev/null 2>&1; then
@@ -166,6 +176,9 @@ kubectl apply -f "$repo/config/rbac/capi.yaml"
 kubectl apply -f "$repo/config/rbac/nvke.yaml"
 kubectl -n nvke-controller rollout status deployment/nvke-controller --timeout=180s
 
+install -d -m 0700 "$state/bin"
+ln -sfn "$bundle/bin/kubectl" "$state/bin/kubectl"
+if [[ $transport == legacy-ssh ]]; then
 install -d -m 0700 "$state/worker-bundle" "$state/registry"
 if [[ ! -s $state/ssh-key ]]; then
     ssh-keygen -q -t ed25519 -N '' -f "$state/ssh-key"
@@ -210,6 +223,7 @@ AccuracySec=1s
 [Install]
 WantedBy=timers.target
 UNIT
+fi
 
 cat >"/etc/systemd/system/vxnip-nvke-$site-provider.service" <<UNIT
 [Unit]
@@ -222,13 +236,14 @@ Environment="KUBECONFIG=$KUBECONFIG"
 Environment=VXNIP_ENABLE_NVKE_INFRA=1
 # This historical creation executor explicitly opts into its SSH backend.
 # Use install-agent-manager.sh and machine-bound invitations for Agent sites.
-Environment=VXNIP_ENABLE_LEGACY_SSH=1
-ExecStart=$bundle/bin/vxnip-controller
+Environment=VXNIP_ENABLE_LEGACY_SSH=$([[ $transport == legacy-ssh ]] && echo 1 || echo 0)
+ExecStart=${VXNIP_AGENT_CONTROLLER_BINARY:-$bundle/bin/vxnip-controller}
 Restart=always
 RestartSec=5
 [Install]
 WantedBy=multi-user.target
 UNIT
+if [[ $transport == legacy-ssh ]]; then
 cat >"/etc/systemd/system/vxnip-nvke-$site-enrollment.service" <<UNIT
 [Unit]
 Description=VXNIP enrollment for $site
@@ -242,6 +257,7 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 UNIT
+fi
 cat >"/etc/systemd/system/vxnip-nvke-$site-api.service" <<UNIT
 [Unit]
 Description=Local NVKE API for $site
@@ -256,8 +272,14 @@ WantedBy=multi-user.target
 UNIT
 docker update --restart=unless-stopped "$site-control-plane" >/dev/null
 systemctl daemon-reload
-systemctl enable --now "vxnip-nvke-$site-provider" "vxnip-nvke-$site-enrollment" "vxnip-nvke-$site-api"
-systemctl enable --now "vxnip-nvke-$site-identity-recovery.timer"
+printf '%s\n' "$bundle" >"$state/bundle"
+if [[ $transport == agent ]]; then
+    bash "$repo/scripts/install-agent-manager.sh" "$state" "${VXNIP_AGENT_CONTROLLER_BINARY:?}" "$address"
+fi
+systemctl enable --now "vxnip-nvke-$site-provider" "vxnip-nvke-$site-api"
+if [[ $transport == legacy-ssh ]]; then
+    systemctl enable --now "vxnip-nvke-$site-enrollment" "vxnip-nvke-$site-identity-recovery.timer"
+fi
 wait_port() {
     local ip=$1 port=$2
     for attempt in $(seq 1 12); do
@@ -267,7 +289,9 @@ wait_port() {
     echo "Service unavailable at $ip:$port" >&2
     return 1
 }
-for port in 30441 30443 18443; do
+ports=(30441 30443)
+if [[ $transport == legacy-ssh ]]; then ports+=(18443); else ports+=(19443); fi
+for port in "${ports[@]}"; do
     wait_port "$address" "$port"
 done
 wait_port 127.0.0.1 18081
@@ -277,4 +301,6 @@ nvkectl --site "$site" get clusters
 printf '%s\n' "$bundle" >"$state/bundle"
 touch "$state/ready"
 printf 'Management kubeconfig: %s\n' "$KUBECONFIG"
-printf 'Issue a worker invitation: sudo bash %s/scripts/issue-nvke-enrollment.sh %s /path/to/worker-bundle\n' "$repo" "$state"
+if [[ $transport == legacy-ssh ]]; then
+    printf 'Issue a worker invitation: sudo bash %s/scripts/issue-nvke-enrollment.sh %s /path/to/worker-bundle\n' "$repo" "$state"
+fi

@@ -58,7 +58,9 @@ print(",".join(sorted(routes)))
     # Forward only the requested tenant's traffic. Existing policy is left to the host.
     ensure filter DOCKER-USER -i "$peer_iface" -s "$WORKER_IP/32" -d "$CP_IP/32" -p tcp --dport 6443 -j ACCEPT
     ensure filter DOCKER-USER -i "$peer_iface" -s "$WORKER_IP/32" -d "$CP_IP/32" -p udp --dport 6081 -j ACCEPT
-    ensure filter DOCKER-USER -s "$CP_IP/32" -d "$WORKER_IP/32" -p tcp -m multiport --dports 22,10250,15005 -j ACCEPT
+    ports=22,10250,15005
+    if [[ ${TRANSPORT:-legacy-ssh} == agent ]]; then ports=10250,15005; fi
+    ensure filter DOCKER-USER -s "$CP_IP/32" -d "$WORKER_IP/32" -p tcp -m multiport --dports "$ports" -j ACCEPT
     ensure filter DOCKER-USER -s "$CP_IP/32" -d "$WORKER_IP/32" -p udp --dport 6081 -j ACCEPT
     ensure filter DOCKER-USER -s "$WORKER_IP/32" -d "$CP_IP/32" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
     ensure filter DOCKER-USER -s "$CP_IP/32" -d "$WORKER_IP/32" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT

@@ -38,8 +38,12 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 STATE = Path("/var/lib/vxnip-installer")
+DEFAULT_STATE = STATE
+STATE_CANDIDATES = [DEFAULT_STATE, Path('/home/.vxnip-installer')]
 CONFIG = Path("/etc/vxnip-agent/config.json")
 RUNTIME = Path("/opt/vxnip/runtime")
+AGENT_STATE = Path('/var/lib/vxnip-agent')
+RETIRED_STATE = Path('/var/lib/vxnip-retired')
 PACKAGES = ["ca-certificates", "curl", "iproute2", "iptables", "kmod", "openvswitch-switch",
             "conntrack", "socat", "ethtool", "nftables", "cloud-init"]
 
@@ -150,7 +154,7 @@ def early_inventory(identity, node_ip):
             "interfaces": [{"addresses": [node_ip + "/32"]}]}
 
 
-def preflight(root=Path("/")):
+def preflight(root=Path("/"), check_space=True):
     release = dict(line.split("=", 1) for line in (root / "etc/os-release").read_text().splitlines() if "=" in line)
     if release.get("ID", "").strip('"') != "ubuntu" or release.get("VERSION_ID", "").strip('"') not in {"22.04", "24.04"}:
         raise InstallError("当前支持 Ubuntu 22.04 / 24.04。")
@@ -164,7 +168,7 @@ def preflight(root=Path("/")):
     if root == Path("/"):
         if subprocess.run(["systemd-detect-virt", "--container", "--quiet"], check=False).returncode == 0:
             raise InstallError("请在实体机或虚拟机内安装，当前不支持系统容器。")
-        if shutil.disk_usage(STATE).free < 10 * 1024**3:
+        if check_space and shutil.disk_usage(STATE if STATE.exists() else STATE.parent).free < 10 * 1024**3:
             raise InstallError("节点安装需要至少 10 GiB 可用磁盘。")
 
 
@@ -281,7 +285,7 @@ def extract(archive, destination, limit):
 
 
 class Installer:
-    def __init__(self, server, code, node_ip=None):
+    def __init__(self, server, code, node_ip=None, reuse_prepared=False):
         self.server, host, port = endpoint(server)
         secret, pin = invitation(code)
         self.tls, self.ca = trust_manager(host, port, pin)
@@ -294,6 +298,13 @@ class Installer:
         if any(self.state.get(k) != v for k, v in {"endpoint": self.server, "machineID": self.identity, "pin": pin}.items()):
             raise InstallError("已有另一份安装记录，请保留现场并核对管理端和邀请码。")
         self.state["invitation"] = secret  # A replacement invite keeps downloads and the local credential.
+        if reuse_prepared and self.state.get('steps', {}).get('node') == 'started' and not self.state.get('reusePrepared'):
+            raise InstallError('上次运行时准备存在未确认变更，未改为复用模式；请保留现场检查。')
+        # A clean journal can discover an existing prepared runtime. A journal
+        # that already recorded fresh preparation retains its original mode.
+        discovered = not self.state.get('steps') and Path('/etc/systemd/system/vxnip-nvke-containerd.service').is_file()
+        self.reuse_prepared = bool(reuse_prepared or self.state.get('reusePrepared', discovered))
+        self.state['reusePrepared'] = self.reuse_prepared
         save(self.journal, self.state)
         self.tree, self.cache = STATE / "bundle", STATE / "downloads"
         secure_directory(self.cache)
@@ -302,7 +313,7 @@ class Installer:
         with (STATE / "install.log").open("ab") as log:
             result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env, check=False)
         if result.returncode:
-            raise InstallError("当前步骤未完成，诊断日志：/var/lib/vxnip-installer/install.log")
+            raise InstallError("当前步骤未完成，诊断日志：" + str(STATE / 'install.log'))
 
     def step(self, name, label, action, replay_safe=False):
         phase = self.state["steps"].get(name)
@@ -380,6 +391,8 @@ class Installer:
         native = json.loads((self.tree / "config/node-install-runtime.json").read_text())
         archive = download(node["url"], self.cache / ("node-" + self.arch + ".tar.gz"), node["sha256"], node["size"], label="节点运行时")
         extract(archive, STATE / "node", node["unpacked_size"] + 1024**2)
+        if self.reuse_prepared:
+            return
         secure_directory(RUNTIME)
         containerd = native["containerd"][self.arch]
         archive = download(containerd["url"], self.cache / ("containerd-" + self.arch + ".tar.gz"), containerd["sha256"], label="容器运行时")
@@ -389,6 +402,13 @@ class Installer:
         atomic(RUNTIME / "bin/runc", runc.read_bytes(), 0o755)
 
     def host_preparation(self):
+        profile = self.tree / 'config/site-network.json'
+        if profile.exists():
+            manager = socket.gethostbyname(urlsplit(self.server).hostname)
+            self.run_command(['python3', str(self.tree / 'scripts/node-network.py'), 'prepare',
+                              '--profile', str(profile), '--manager-ip', manager])
+        if self.reuse_prepared:
+            return
         swaps = []
         for line in Path("/proc/swaps").read_text().splitlines()[1:]:
             fields = line.split()
@@ -430,6 +450,9 @@ class Installer:
         args, env = self.node_command()
         self.run_command([*args, "--apply", str(STATE / "node/artifacts")], env)
 
+    def verify_prepared(self):
+        self.run_command(['python3', str(self.tree / 'scripts/verify-prepared-node.py'), str(STATE / 'node/artifacts')])
+
     def install_agent(self):
         secure_directory(STATE / "invitation")
         save(STATE / "invitation/config.json", {"endpoint": self.server, "nodeIP": self.node_ip,
@@ -451,11 +474,20 @@ class Installer:
         self.bootstrap()
         self.step("dependencies", "准备软件依赖", self.dependencies, replay_safe=True)
         self.step("downloads", "下载并校验节点组件", self.runtimes, replay_safe=True)
-        self.step("host", "准备节点网络和系统配置", self.host_preparation)
-        if "node" not in self.state["steps"]:
+        profile = self.tree / 'config/site-network.json'
+        if 'host' not in self.state['steps'] and profile.exists():
+            self.run_command(['python3', str(self.tree / 'scripts/node-network.py'), 'check',
+                              '--profile', str(profile), '--manager-ip', socket.gethostbyname(urlsplit(self.server).hostname)])
+        if self.reuse_prepared:
+            self.verify_prepared()
+        elif "node" not in self.state["steps"]:
             args, env = self.node_command()
             self.run_command([*args, "--check", str(STATE / "node/artifacts")], env)
-        self.step("node", "启动独立节点运行时", self.prepare_node)
+        self.step("host", "准备节点网络和系统配置", self.host_preparation)
+        if self.reuse_prepared:
+            self.step('node', '核对并保留原独立运行时', self.verify_prepared, replay_safe=True)
+        else:
+            self.step("node", "启动独立节点运行时", self.prepare_node)
         self.step("agent", "安装并启动节点服务", self.install_agent, replay_safe=True)
         print("等待管理端接收报到…", flush=True)
         registered = wait_for_registration(self.server, timeout=120)
@@ -548,24 +580,124 @@ def ask_invitation():
             say(str(error))
 
 
+def switch_manager(server=None, code=None):
+    """Retire a released old connection before touching local credentials."""
+    old = json.loads(CONFIG.read_text())
+    if old.get('machineID') != machine_identity() or old.get('invitation'):
+        raise InstallError('原连接身份或报到状态异常，原配置已保留。')
+    preflight(check_space=False)
+    saved_journal = STATE / 'journal.json'
+    if saved_journal.exists():
+        steps = json.loads(saved_journal.read_text()).get('steps', {})
+        if any(steps.get(name) == 'started' for name in ('host', 'node')):
+            raise InstallError('原安装存在未确认的系统变更，请先检查日志，未更换管理端。')
+    # Validate the new manager's certificate before retiring a working identity.
+    if server is not None:
+        _, pin = invitation(code)
+        _, host, port = endpoint(server)
+        trust_manager(host, port, pin)
+        save(STATE / 'reconnect.json', {'endpoint': server, 'code': code})
+    context = ssl.create_default_context(cafile=str(CONFIG.parent / 'ca.crt'))
+    request = Request(old['endpoint'].rstrip('/') + '/v1/agent/retire',
+                      data=json.dumps({'machineID': old['machineID']}).encode(),
+                      headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + old['credential']})
+    try:
+        with urlopen(request, context=context, timeout=20) as response:
+            retired = json.loads(response.read(4096))
+    except HTTPError as error:
+        if error.code == 409:
+            raise InstallError('旧管理端尚未释放本机分配或仍有任务。请先正常退出集群，再重复同一换绑命令；原配置已保留。') from None
+        if error.code == 404:
+            raise InstallError('旧管理端需要先更新到支持连接退役的版本；原配置已保留。') from None
+        raise InstallError('旧管理端未确认身份退役，原配置已保留。') from None
+    if retired != {'retired': True}:
+        raise InstallError('旧管理端未返回明确的退役回执，原配置已保留。')
+    subprocess.run(['systemctl', 'disable', '--now', 'vxnip-node-agent.service'], check=True)
+    preflight(check_space=False)  # Check again after any old local task has stopped.
+    receipts = AGENT_STATE
+    if receipts.exists() and any('success' not in json.loads(p.read_text()) for p in receipts.glob('vxnip-task-*.json')):
+        raise InstallError('本机仍有未确认的 Agent 操作回执，原身份已退役，请保留现场检查。')
+    backup = RETIRED_STATE / (str(time.time_ns()) + '-' + old['machineID'][:12])
+    secure_directory(backup)
+    service = Path('/etc/systemd/system/vxnip-node-network.service')
+    if service.exists():
+        subprocess.run(['systemctl', 'disable', '--now', service.name], check=True, stdout=subprocess.DEVNULL)
+    profile_file = CONFIG.parent / 'network.json'
+    if profile_file.exists():
+        profile = json.loads(profile_file.read_text())
+        destination = str(ipaddress.IPv4Address(profile['controlPlaneIP'])) + '/32'
+        routes = json.loads(subprocess.check_output(['ip', '-j', '-4', 'route', 'show', 'exact', destination]))
+        if len(routes) == 1 and routes[0].get('gateway') == profile['managerIP']:
+            subprocess.run(['ip', '-4', 'route', 'del', destination, 'via', profile['managerIP'], 'dev', routes[0]['dev']], check=True)
+    if receipts.exists():
+        receipts.rename(backup / 'receipts')
+    names = ['journal.json', 'invitation']
+    if server is None:
+        names.append('reconnect.json')
+    for name in names:
+        path = STATE / name
+        if path.exists():
+            path.rename(backup / name)
+    # Move the active connection last: a crash before this point can retry the
+    # old server's idempotent retirement; afterwards no old journal remains.
+    CONFIG.parent.rename(backup / 'connection')
+    say('旧管理端已确认释放并退役身份。原配置已私下备份，将保留机器身份和已校验下载，接入新管理端。')
+
+
+def select_state(requested=None, retiring=False):
+    if requested:
+        return requested
+    candidates = STATE_CANDIDATES
+    records = [p for p in candidates if (p / 'journal.json').exists() or (p / 'reconnect.json').exists()]
+    if len(records) > 1:
+        raise InstallError('发现多份安装记录，请用 --state-dir 指定原安装目录；原状态已保留。')
+    if records:
+        return records[0]
+    if retiring or CONFIG.exists():
+        return DEFAULT_STATE
+    for target in candidates:
+        if target.parent.is_dir() and shutil.disk_usage(target.parent).free >= 10 * 1024**3:
+            return target
+    raise InstallError('节点安装需要至少 10 GiB 可用空间；可使用 --state-dir 指定 root 管理的独立磁盘目录。')
+
+
 def main():
+    global STATE
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server")
     parser.add_argument("--invite-file", type=Path)
     parser.add_argument("--node-ip", help=argparse.SUPPRESS)
+    parser.add_argument('--switch-manager', action='store_true', help='After normal release, retire the old connection and enroll with a new manager')
+    parser.add_argument('--retire', action='store_true', help='After normal release, retire and back up the current connection locally')
+    parser.add_argument('--state-dir', type=Path)
+    parser.add_argument('--reuse-prepared', action='store_true', help='Verify and preserve existing isolated VXNIP/GPU preparation after normal release')
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("请使用 sudo 运行安装命令。")
     os.umask(0o077)
+    production_state = STATE == DEFAULT_STATE
+    if production_state:
+        STATE = select_state(args.state_dir, args.retire)
     secure_directory(STATE)
-    with (STATE / "lock").open("a") as lock:
+    lock_path = Path('/run/vxnip-installer.lock') if production_state else STATE / 'lock'
+    with lock_path.open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise InstallError("另一个安装进程仍在运行，请等待它结束。") from None
+        if args.retire:
+            if CONFIG.exists():
+                switch_manager()
+            else:
+                say('本机没有活动的 Agent 连接，无需重复退役。')
+            return
         saved = json.loads((STATE / "journal.json").read_text()) if (STATE / "journal.json").exists() else {}
         current = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
-        server = args.server or current.get("endpoint") or saved.get("endpoint")
+        reconnect = json.loads((STATE / 'reconnect.json').read_text()) if (STATE / 'reconnect.json').exists() else {}
+        if reconnect and current and current.get('endpoint') != reconnect.get('endpoint') and not args.switch_manager:
+            raise InstallError('上次管理端换绑尚未完成，请使用同一命令加 --switch-manager 继续；原配置和下载已保留。')
+        switching = args.switch_manager and bool(current)
+        server = args.server or (reconnect.get('endpoint') if args.switch_manager or not current else None) or (None if switching else current.get("endpoint") or saved.get("endpoint"))
         if server:
             canonical, _, _ = endpoint(server)
             if not args.server:
@@ -576,13 +708,29 @@ def main():
             raise InstallError("请在终端内运行安装命令，或通过 --server 和 --invite-file 提供安装信息。")
         if CONFIG.exists():
             if endpoint(current.get("endpoint", ""))[0] != canonical:
-                raise InstallError("本机已连接另一管理端，请先正常退出，原配置已保留。")
+                if not args.switch_manager:
+                    raise InstallError("本机已连接另一管理端，请先正常退出，再使用 --switch-manager 换绑；原配置已保留。")
+                if args.invite_file:
+                    new_code = args.invite_file.read_text().strip()
+                elif reconnect.get('endpoint') == canonical and reconnect.get('code'):
+                    new_code = reconnect['code']
+                elif terminal_available():
+                    new_code = ask_invitation()
+                else:
+                    raise InstallError('换绑需要 --server 和 --invite-file，或在本机终端输入新管理端地址与邀请码。')
+                switch_manager(canonical, new_code)
+                current, saved = {}, {}
+                reconnect = {'endpoint': canonical, 'code': new_code}
             if not current.get("invitation"):
-                installed_node(canonical)
-                return
+                if CONFIG.exists():
+                    installed_node(canonical)
+                    (STATE / 'reconnect.json').unlink(missing_ok=True)
+                    return
         preflight()
         if args.invite_file:
             code = args.invite_file.read_text().strip()
+        elif reconnect.get('endpoint') == canonical and reconnect.get('code'):
+            code = reconnect['code']
         elif saved.get("invitation") and saved.get("pin"):
             code = "vxnip1." + saved["invitation"] + "." + saved["pin"]
             say("已读取上次的邀请码和安装记录，将继续未完成的步骤。")
@@ -592,7 +740,8 @@ def main():
             raise InstallError("请在终端输入邀请码，或通过 --invite-file 提供邀请码文件。")
         while True:
             try:
-                Installer(canonical, code, args.node_ip).run()
+                Installer(canonical, code, args.node_ip, args.reuse_prepared).run()
+                (STATE / 'reconnect.json').unlink(missing_ok=True)
                 return
             except InvitationError as error:
                 if args.invite_file or not terminal_available():

@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 
 def module(name):
@@ -53,6 +54,58 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaises(install.InstallError):
                 install.endpoint(value)
         self.assertEqual(install.invitation(' VXNIP1.'+'A'*64+'.'+'B'*64+' '), ('a'*64,'b'*64))
+
+    def switch_fixture(self):
+        state = self.root / 'state'; state.mkdir()
+        config = self.root / 'connection/config.json'; config.parent.mkdir()
+        data = {'endpoint': 'https://old-manager:19443', 'machineID': 'a'*64, 'credential': 'old-private-credential'}
+        config.write_text(json.dumps(data))
+        (config.parent / 'ca.crt').write_text('old trusted CA')
+        return state, config, data
+
+    def test_switch_never_retires_before_new_certificate_is_verified(self):
+        state, config, data = self.switch_fixture()
+        with patch.object(install, 'STATE', state), patch.object(install, 'CONFIG', config), \
+             patch.object(install, 'machine_identity', return_value='a'*64), patch.object(install, 'preflight'), \
+             patch.object(install, 'trust_manager', side_effect=install.InstallError('certificate mismatch')), \
+             patch.object(install, 'urlopen') as remote, patch.object(install.subprocess, 'run') as local:
+            with self.assertRaisesRegex(install.InstallError, 'certificate mismatch'):
+                install.switch_manager('https://new-manager:19443', 'vxnip1.'+'b'*64+'.'+'c'*64)
+        remote.assert_not_called(); local.assert_not_called()
+        self.assertEqual(json.loads(config.read_text()), data)
+
+    def test_switch_retains_connection_while_old_allocation_or_task_exists(self):
+        state, config, data = self.switch_fixture()
+        with patch.object(install, 'STATE', state), patch.object(install, 'CONFIG', config), \
+             patch.object(install, 'machine_identity', return_value='a'*64), patch.object(install, 'preflight'), \
+             patch.object(install, 'trust_manager'), patch.object(install.ssl, 'create_default_context'), \
+             patch.object(install, 'urlopen', side_effect=HTTPError('https://old-manager', 409, '', {}, io.BytesIO())), \
+             patch.object(install.subprocess, 'run') as local:
+            with self.assertRaisesRegex(install.InstallError, '尚未释放'):
+                install.switch_manager('https://new-manager:19443', 'vxnip1.'+'b'*64+'.'+'c'*64)
+        local.assert_not_called(); self.assertEqual(json.loads(config.read_text()), data)
+
+    def test_switch_backs_up_retired_identity_and_preserves_downloads(self):
+        state, config, data = self.switch_fixture()
+        (state / 'journal.json').write_text(json.dumps({'steps': {'host': 'complete', 'node': 'complete'}}))
+        (state / 'downloads').mkdir(); (state / 'downloads/runtime').write_bytes(b'verified runtime')
+        receipts = self.root / 'receipts'; receipts.mkdir()
+        (receipts / 'vxnip-task-completed.json').write_text('{"success":true}')
+        retired = self.root / 'retired'
+        with patch.object(install, 'STATE', state), patch.object(install, 'CONFIG', config), \
+             patch.object(install, 'AGENT_STATE', receipts), patch.object(install, 'RETIRED_STATE', retired), \
+             patch.object(install, 'machine_identity', return_value='a'*64), patch.object(install, 'preflight') as preflight, \
+             patch.object(install, 'secure_directory', side_effect=lambda p: p.mkdir(parents=True, exist_ok=True)), \
+             patch.object(install, 'trust_manager'), patch.object(install.ssl, 'create_default_context'), \
+             patch.object(install, 'urlopen', return_value=Response(b'{"retired":true}')), \
+             patch.object(install.subprocess, 'run') as local:
+            install.switch_manager('https://new-manager:19443', 'vxnip1.'+'b'*64+'.'+'c'*64)
+        self.assertEqual(preflight.call_count, 2)
+        local.assert_called_once_with(['systemctl', 'disable', '--now', 'vxnip-node-agent.service'], check=True)
+        backup = next(retired.iterdir())
+        self.assertEqual(json.loads((backup / 'connection/config.json').read_text()), data)
+        self.assertTrue((backup / 'journal.json').exists()); self.assertFalse(config.exists())
+        self.assertEqual((state / 'downloads/runtime').read_bytes(), b'verified runtime')
 
     def test_real_nonseekable_tty_is_detected(self):
         pid, descriptor = pty.fork()

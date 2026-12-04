@@ -34,6 +34,7 @@ test:
 	$(PYTHON) scripts/test_vxnip_kubeadm.py
 	$(PYTHON) scripts/test_node_agent.py
 	$(PYTHON) scripts/test_node_install.py
+	$(PYTHON) scripts/test_manager_install.py
 	$(PYTHON) scripts/test_identity_recovery.py
 	$(PYTHON) scripts/test_management_tools.py
 	$(PYTHON) scripts/test_management_bundle.py

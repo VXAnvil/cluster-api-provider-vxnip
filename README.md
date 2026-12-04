@@ -12,6 +12,8 @@ For existing management sites, follow [outbound Agent enrollment](docs/agent-enr
 
 The standalone [node installer](install-node.sh) asks for a manager address and invitation code. It detects AMD64/ARM64, verifies the manager's certificate against the invitation, downloads checksum-pinned native components, prepares dependencies and an isolated runtime, and enrolls its locally generated identity. No source checkout, manual machine hash, preinstalled Docker/containerd or invitation directory transfer is required. See [one-command installation](docs/agent-enrollment.md#one-command-node-installation).
 
+For the new local manager + Docker control plane entry point, see [中文：ThinkPad/GTX 手动验证一键安装](README-一键安装.md). The manager installer and invitation-bound automatic Worker allocation are experimental; full fresh-site acceptance is pending the operator's manual run.
+
 **Status:** experimental NVKE integration, tested against revision `2f31480`. Current focus is stability, compatibility and reproducible setup.
 
 ## Capabilities

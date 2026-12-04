@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate the standalone shell installer from its Python source."""
 from pathlib import Path
+import hashlib
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = '''#!/bin/bash
@@ -23,4 +24,6 @@ def content():
 
 
 if __name__ == "__main__":
-    (ROOT / "install-node.sh").write_text(content())
+    target = ROOT / 'install-node.sh'
+    target.write_text(content())
+    target.with_suffix('.sh.sha256').write_text(hashlib.sha256(target.read_bytes()).hexdigest() + '  install-node.sh\n')
