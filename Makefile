@@ -32,6 +32,13 @@ test:
 	PATH="$$KUBEBUILDER_ASSETS:$$PATH" bash -o pipefail -c '$(GO) test -race -count=1 -json -coverprofile=.ci-output/coverage.out ./... | tee .ci-output/go-test.jsonl'
 	$(PYTHON) .github/scripts/verify-go-tests.py .ci-output/go-test.jsonl
 	$(PYTHON) scripts/test_vxnip_kubeadm.py
+	$(PYTHON) scripts/test_node_agent.py
+	$(PYTHON) scripts/test_node_install.py
+	$(PYTHON) scripts/test_node_gpu.py
+	$(PYTHON) scripts/test_installer_progress.py
+	$(PYTHON) scripts/test_manager_install.py
+	$(PYTHON) scripts/test_manager_remove.py
+	$(PYTHON) scripts/test_manager_network_remove.py
 	$(PYTHON) scripts/test_identity_recovery.py
 	$(PYTHON) scripts/test_management_tools.py
 	$(PYTHON) scripts/test_management_bundle.py
@@ -47,6 +54,7 @@ build:
 	@set -euo pipefail; output=$$(mktemp -d); trap 'rm -rf -- "$$output"' EXIT; for arch in amd64 arm64; do \
 	  CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build -trimpath -o "$$output/$$arch/vxnip" .; \
 	  CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build -trimpath -o "$$output/$$arch/vxnip-controller" ./cmd/vxnip-controller; \
+	  CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build -trimpath -o "$$output/$$arch/vxnip-agent-server" ./cmd/vxnip-agent-server; \
 	  echo "Built Linux $$arch CLI and controller"; \
 	done
 

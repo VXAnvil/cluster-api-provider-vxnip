@@ -1,5 +1,7 @@
 # Optional NVIDIA GPU workers
 
+This document describes the legacy cluster executor. The standalone outbound Agent installer now supports automatic driver/Toolkit preparation on fresh Workers, including reboot resumption; see [automatic NVIDIA dependencies](../../../docs/agent-enrollment.md#automatic-nvidia-dependencies). The legacy executor below retains its preinstalled-driver contract.
+
 When the user requests GPU workers, set `gpu: true` on those bare-metal worker connections. The existing driver and NVIDIA Container Toolkit must work before planning; the executor does not install/upgrade drivers or change shared Docker/containerd or `/etc/nvidia-container-runtime/config.toml`. This path was derived from two ARM64 DGX Spark GB10 machines; CPU-only setup remains unchanged.
 
 Example (use real trusted SSH aliases, not these placeholders):

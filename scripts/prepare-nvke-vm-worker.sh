@@ -11,9 +11,12 @@ script_dir=$(dirname "$(realpath "$0")")
 # shellcheck source=SCRIPTDIR/prepare-nvke-worker-common.sh
 source "$script_dir/prepare-nvke-worker-common.sh"
 ssh_user=$2
-public_key=$(realpath "$3")
-home=$(getent passwd "$ssh_user" | cut -d: -f6)
-[[ $ssh_user =~ ^[a-z_][a-z0-9_-]*$ && $home == /home/* ]]
+agent_mode=${VXNIP_PREPARE_AGENT:-0}
+if [[ $agent_mode != 1 ]]; then
+    public_key=$(realpath "$3")
+    worker_home=$(getent passwd "$ssh_user" | cut -d: -f6)
+    [[ $ssh_user =~ ^[a-z_][a-z0-9_-]*$ && $worker_home == /home/* ]]
+fi
 if ! systemd-detect-virt --vm --quiet || systemd-detect-virt --container --quiet; then
     echo "Use this script inside a dedicated VM." >&2
     exit 1
@@ -41,9 +44,11 @@ if (status.get("status") != "done" or status.get("errors") != []
 elif (( cloud_init_status != 0 )); then
     exit "$cloud_init_status"
 fi
-key=$(cat "$public_key")
-[[ $key != *$'\n'* && $key =~ ^(ssh-|ecdsa-|sk-) ]]
-ssh-keygen -l -f "$public_key" >/dev/null
+if [[ $agent_mode != 1 ]]; then
+    key=$(cat "$public_key")
+    [[ $key != *$'\n'* && $key =~ ^(ssh-|ecdsa-|sk-) ]]
+    ssh-keygen -l -f "$public_key" >/dev/null
+fi
 
 arch=$(dpkg --print-architecture)
 cd "$artifacts"
@@ -56,7 +61,9 @@ done
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y openssh-server openvswitch-switch python3 nftables "${packages[@]/#/./}"
+host_packages=(openvswitch-switch python3 nftables)
+if [[ $agent_mode != 1 ]]; then host_packages+=(openssh-server); fi
+apt-get install -y "${host_packages[@]}" "${packages[@]/#/./}"
 install_checked 0755 "$artifacts/vxnip-portmap" /opt/cni/bin/vxnip-portmap
 install -D -m 0755 "$script_dir/ovn-portmap.py" /usr/local/libexec/vxnip-ovn-portmap
 install -D -m 0644 "$script_dir/../config/vxnip-ovn-portmap.service" /etc/systemd/system/vxnip-ovn-portmap.service
@@ -69,14 +76,17 @@ install -m 0644 nvke-agent.service spire-agent.service /etc/systemd/system/
 ln -sfn nvke-agent.service /etc/systemd/system/nke-agent.service
 install -o root -g root -m 0755 "$script_dir/vxnip-kubeadm" /usr/local/sbin/vxnip-kubeadm
 
+if [[ $agent_mode != 1 ]]; then
 python3 "$script_dir/authorize-provider-key.py" --any-key-type "$ssh_user" "$public_key"
 sudoers=$(mktemp)
 trap 'rm -f "$sudoers"' EXIT
 write_worker_sudoers "$ssh_user" "$sudoers"
 install -m 0440 "$sudoers" /etc/sudoers.d/vxnip-kubeadm
+systemctl enable --now ssh.service
+fi
 systemctl daemon-reload
 systemctl enable --now vxnip-ovn-portmap.service
-systemctl enable --now ssh.service containerd.service openvswitch-switch.service
+systemctl enable --now containerd.service openvswitch-switch.service
 kubeadm version -o short
 [[ -x /opt/cni/bin/loopback ]] || { echo "Missing CNI loopback binary." >&2; exit 1; }
 crictl --runtime-endpoint unix:///run/containerd/containerd.sock --timeout 5s info |

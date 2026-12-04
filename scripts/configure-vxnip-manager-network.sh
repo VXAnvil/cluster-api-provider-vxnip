@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
-[[ $# == 2 && ( $1 == --install || $1 == --recover ) && $EUID == 0 ]] || {
-    echo "Usage: sudo bash $0 --install|--recover trusted-layout.env" >&2
+[[ $# == 2 && ( $1 == --install || $1 == --recover || $1 == --remove ) && $EUID == 0 ]] || {
+    echo "Usage: sudo bash $0 --install|--recover|--remove trusted-layout.env" >&2
     exit 2
 }
 mode=$1
@@ -24,27 +24,38 @@ for arg in sys.argv[1:]:
     ):
         sys.exit("Invalid routable IPv4 endpoint")
 PY
-if [[ $mode == --install ]]; then
+if [[ $mode == --install || $mode == --remove ]]; then
     config="/etc/vxnip/network/$CLUSTER.env"
     if [[ -e $config ]]; then
         cmp -s "$layout" "$config" || { echo "Existing network layout differs." >&2; exit 1; }
     fi
 fi
-[[ $(sysctl -n net.ipv4.ip_forward) == 1 ]]
+if [[ $mode != --remove ]]; then [[ $(sysctl -n net.ipv4.ip_forward) == 1 ]]; fi
 iface=$(ip -j -4 route get 1.1.1.1 | python3 -c 'import json,sys;print(json.load(sys.stdin)[0]["dev"])')
 [[ $iface =~ ^[a-zA-Z0-9_.-]+$ ]]
 ensure() {
     local table=$1 chain=$2
     shift 2
+    if [[ $mode == --remove ]]; then
+        while iptables -w 5 -t "$table" -C "$chain" "$@" 2>/dev/null; do
+            iptables -w 5 -t "$table" -D "$chain" "$@"
+        done
+        return
+    fi
     iptables -w 5 -t "$table" -C "$chain" "$@" 2>/dev/null ||
         iptables -w 5 -t "$table" -I "$chain" 1 "$@"
 }
+if [[ $mode == --remove ]]; then
+    if systemctl cat "$CLUSTER-network.service" >/dev/null 2>&1; then
+        systemctl disable --now "$CLUSTER-network.service"
+    fi
+fi
 excluded_peer=()
 if [[ -n $WORKER_IP ]]; then
     peer_iface=$(ip -j -4 route get "$WORKER_IP" | python3 -c 'import json,sys;print(json.load(sys.stdin)[0]["dev"])')
     [[ $peer_iface =~ ^[a-zA-Z0-9_.-]+$ ]]
     excluded_peer=('!' -d "$WORKER_IP/32")
-    if [[ $network_mode == tailscale ]]; then
+    if [[ $network_mode == tailscale && $mode != --remove ]]; then
         [[ $peer_iface == tailscale0 ]]
         routes=$(tailscale debug prefs | python3 -c '
 import json,sys
@@ -58,7 +69,9 @@ print(",".join(sorted(routes)))
     # Forward only the requested tenant's traffic. Existing policy is left to the host.
     ensure filter DOCKER-USER -i "$peer_iface" -s "$WORKER_IP/32" -d "$CP_IP/32" -p tcp --dport 6443 -j ACCEPT
     ensure filter DOCKER-USER -i "$peer_iface" -s "$WORKER_IP/32" -d "$CP_IP/32" -p udp --dport 6081 -j ACCEPT
-    ensure filter DOCKER-USER -s "$CP_IP/32" -d "$WORKER_IP/32" -p tcp -m multiport --dports 22,10250,15005 -j ACCEPT
+    ports=22,10250,15005
+    if [[ ${TRANSPORT:-legacy-ssh} == agent ]]; then ports=10250,15005; fi
+    ensure filter DOCKER-USER -s "$CP_IP/32" -d "$WORKER_IP/32" -p tcp -m multiport --dports "$ports" -j ACCEPT
     ensure filter DOCKER-USER -s "$CP_IP/32" -d "$WORKER_IP/32" -p udp --dport 6081 -j ACCEPT
     ensure filter DOCKER-USER -s "$WORKER_IP/32" -d "$CP_IP/32" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
     ensure filter DOCKER-USER -s "$CP_IP/32" -d "$WORKER_IP/32" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT

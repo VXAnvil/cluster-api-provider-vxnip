@@ -16,38 +16,47 @@ mode=$1
 nvidia_runtime=${NVKE_NVIDIA_RUNTIME:-}
 artifacts=$2
 ssh_user=$3
+agent_mode=${VXNIP_PREPARE_AGENT:-0}
+standalone=${VXNIP_STANDALONE_AGENT:-0}
+containerd_binary=${VXNIP_CONTAINERD_BINARY:-/usr/bin/containerd}
+runtime_path=$(dirname "$containerd_binary")
+[[ $containerd_binary =~ ^/[a-zA-Z0-9_./-]+$ ]] || usage
+[[ $standalone != 1 || $agent_mode == 1 ]] || usage
 storage_dir=${4:-}
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=SCRIPTDIR/prepare-nvke-worker-common.sh
 source "$repo/scripts/prepare-nvke-worker-common.sh"
-[[ $ssh_user =~ ^[a-z_][a-z0-9_-]*$ ]] || usage
+[[ $agent_mode == 1 || $ssh_user =~ ^[a-z_][a-z0-9_-]*$ ]] || usage
 [[ $EUID == 0 ]] || fail "Run this procedure as root."
 arch=$(dpkg --print-architecture)
 case "$(uname -m):$arch" in
     x86_64:amd64|aarch64:arm64) ;;
     *) fail "Use a native Ubuntu AMD64 or ARM64 host." ;;
 esac
-id "$ssh_user" >/dev/null || fail "SSH user does not exist: $ssh_user"
+if [[ $agent_mode != 1 ]]; then id "$ssh_user" >/dev/null || fail "SSH user does not exist: $ssh_user"; fi
 . /etc/os-release
 [[ $ID == ubuntu && ( $VERSION_ID == 22.04 || $VERSION_ID == 24.04 ) ]] ||
     fail "This lab procedure targets Ubuntu 22.04 and 24.04."
-for tool in python3 ctr visudo ss; do
+tools=(python3 ctr ss)
+if [[ $agent_mode != 1 ]]; then tools+=(visudo); fi
+for tool in "${tools[@]}"; do
     command -v "$tool" >/dev/null || fail "Missing host tool: $tool"
 done
 if [[ -n $nvidia_runtime ]]; then
     [[ $nvidia_runtime == /usr/bin/nvidia-container-runtime && -x $nvidia_runtime ]] ||
         fail "Install NVIDIA Container Toolkit before preparing a GPU worker."
 fi
-[[ $(/usr/bin/containerd --version) =~ [[:space:]]v?2\.[0-9] ]] ||
-    fail "This procedure expects host containerd 2.x."
+[[ $($containerd_binary --version) =~ [[:space:]]v?2\.[0-9] ]] ||
+    fail "This procedure requires the selected containerd 2.x binary."
 
 shared_socket=/run/containerd/containerd.sock
 worker_socket=/run/vxnip-nvke-containerd/containerd.sock
-[[ -S $shared_socket ]] || fail "The Quickstart containerd socket is absent."
-docker_pid=$(systemctl show docker.service -p MainPID --value)
-shared_pid=$(systemctl show containerd.service -p MainPID --value)
-[[ $docker_pid -gt 0 && $shared_pid -gt 0 ]] || fail "The existing Docker and containerd must be running."
-shared_inode=$(stat -Lc '%d:%i' "$shared_socket")
+docker_pid=$(systemctl show docker.service -p MainPID --value 2>/dev/null || true)
+shared_pid=$(systemctl show containerd.service -p MainPID --value 2>/dev/null || true)
+if [[ $standalone != 1 ]]; then
+    [[ -S $shared_socket && $docker_pid -gt 0 && $shared_pid -gt 0 ]] || fail "The existing Docker and containerd must be running."
+fi
+shared_inode=$(stat -Lc '%d:%i' "$shared_socket" 2>/dev/null || true)
 default_route=$(ip -4 route show default)
 [[ -n $default_route ]] || fail "No IPv4 default route."
 [[ ! -e /etc/kubernetes/kubelet.conf && ! -e /etc/kubernetes/bootstrap-kubelet.conf ]] ||
@@ -97,7 +106,15 @@ for package in "$k8s" "$ovn"; do
         fail "The architecture of $package does not match $arch."
 done
 packages=(openvswitch-switch conntrack socat ethtool nftables)
-apt_plan=$(apt-get -s --no-remove install "${packages[@]}")
+if [[ $standalone == 1 ]]; then
+    for package in "${packages[@]}"; do
+        [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null) == installed ]] || fail "Missing prepared dependency: $package"
+    done
+    packages=()
+    apt_plan=
+else
+    apt_plan=$(apt-get -s --no-remove install "${packages[@]}")
+fi
 if grep -Eq '^Remv |^Inst [^ ]+ \[' <<<"$apt_plan"; then
     printf '%s\n' "$apt_plan" >&2
     fail "The dependency transaction would remove or upgrade an installed package."
@@ -122,7 +139,7 @@ trap 'rm -rf -- "$dir"' EXIT
 
 [[ -f $cidata ]] || install -D -o root -g root -m 0644 /dev/null "$cidata"
 export DEBIAN_FRONTEND=noninteractive
-apt-get -y --no-remove install "${packages[@]}"
+if (( ${#packages[@]} )); then apt-get -y --no-remove install "${packages[@]}"; fi
 dpkg-deb --fsys-tarfile "$k8s" | tar -x -C "$dir" \
     ./usr/bin/kubeadm ./usr/bin/kubelet ./usr/bin/crictl ./opt/cni/bin/loopback \
     ./lib/systemd/system/kubelet.service ./lib/systemd/system/kubelet.service.d/10-kubeadm.conf \
@@ -152,8 +169,10 @@ fi
 install_checked 0644 "$dir/lib/systemd/system/kubelet.service" /etc/systemd/system/kubelet.service
 install_checked 0644 "$dir/lib/systemd/system/kubelet.service.d/10-kubeadm.conf" /etc/systemd/system/kubelet.service.d/10-kubeadm.conf
 install_checked 0755 "$repo/scripts/vxnip-kubeadm" /usr/local/sbin/vxnip-kubeadm
+if [[ $agent_mode != 1 ]]; then
 write_worker_sudoers "$ssh_user" "$dir/sudoers"
 install_checked 0440 "$dir/sudoers" /etc/sudoers.d/vxnip-nvke-worker
+fi
 
 cat >"$dir/containerd.toml" <<'CONFIG'
 version = 3
@@ -184,7 +203,8 @@ cat >>"$dir/containerd.service" <<UNIT
 
 [Service]
 RuntimeDirectory=vxnip-nvke-containerd
-ExecStart=/usr/bin/containerd --config /etc/vxnip-nvke/containerd.toml --address /run/vxnip-nvke-containerd/containerd.sock --root $runtime_root --state /run/vxnip-nvke-containerd/state
+Environment=PATH=$runtime_path:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=$containerd_binary --config /etc/vxnip-nvke/containerd.toml --address /run/vxnip-nvke-containerd/containerd.sock --root $runtime_root --state /run/vxnip-nvke-containerd/state
 Delegate=yes
 KillMode=process
 Restart=on-failure
@@ -221,9 +241,9 @@ crictl --config=/dev/null --runtime-endpoint "unix://$worker_socket" --timeout 5
 for archive in "$dir/$k8s_matrix"/*.tgz "$dir"/usr/lib/nvke/cni-ovn/2.4.2/*.tgz; do
     gzip -dc "$archive" | ctr --address "$worker_socket" --namespace k8s.io images import --all-platforms -
 done
-[[ $(systemctl show docker.service -p MainPID --value) == "$docker_pid" &&
-   $(systemctl show containerd.service -p MainPID --value) == "$shared_pid" &&
-   $(stat -Lc '%d:%i' "$shared_socket") == "$shared_inode" &&
+[[ $(systemctl show docker.service -p MainPID --value 2>/dev/null || true) == "$docker_pid" &&
+   $(systemctl show containerd.service -p MainPID --value 2>/dev/null || true) == "$shared_pid" &&
+   $(stat -Lc '%d:%i' "$shared_socket" 2>/dev/null || true) == "$shared_inode" &&
    $(ip -4 route show default) == "$default_route" ]] ||
     fail "A shared runtime or the default route changed during preparation."
 printf 'Worker tools and independent CRI ready. Complete the OVN checks before creating a Machine.\n'

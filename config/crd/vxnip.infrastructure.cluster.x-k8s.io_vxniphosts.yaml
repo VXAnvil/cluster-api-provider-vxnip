@@ -51,9 +51,16 @@ spec:
                 description: AllowBootstrap opts a dedicated lab machine into kubeadm
                   bootstrap and reset.
                 type: boolean
+              connectionMode:
+                description: ConnectionMode selects outbound Agent control. Empty
+                  preserves legacy SSH hosts.
+                enum:
+                - Agent
+                - SSH
+                type: string
               machineID:
                 description: MachineID is the full machine ID hash reported by the
-                  SSH probe.
+                  node.
                 pattern: ^[a-f0-9]{64}$
                 type: string
               managedAddress:
@@ -72,7 +79,6 @@ spec:
                 type: string
             required:
             - machineID
-            - sshTarget
             type: object
           status:
             properties:
@@ -164,6 +170,7 @@ spec:
                 - ProbeFailed
                 - IdentityMismatch
                 - Verified
+                - AgentOffline
                 - SSHAuthenticationFailed
                 - SSHHostKeyMismatch
                 - SSHTimeout
@@ -184,15 +191,28 @@ spec:
         - spec
         type: object
         x-kubernetes-validations:
+        - message: SSH hosts require sshTarget
+          rule: (has(self.spec.connectionMode) && self.spec.connectionMode == 'Agent')
+            || (has(self.spec.sshTarget) && size(self.spec.sshTarget) > 0)
         - message: name must be host- followed by the first 32 characters of spec.machineID
           rule: self.metadata.name == 'host-' + self.spec.machineID.substring(0, 32)
-        - message: only an unclaimed managed host can update its address
-          rule: self.spec == oldSelf.spec || (has(oldSelf.spec.managedAddress) &&
-            oldSelf.spec.managedAddress && has(self.spec.managedAddress) && self.spec.managedAddress
-            && self.spec.machineID == oldSelf.spec.machineID && has(self.spec.allowBootstrap)
-            == has(oldSelf.spec.allowBootstrap) && (!has(self.spec.allowBootstrap)
-            || self.spec.allowBootstrap == oldSelf.spec.allowBootstrap) && (!has(oldSelf.status)
-            || !has(oldSelf.status.claim)))
+        - message: only an idle managed host may change address; SSH hosts may migrate
+            to Agent without changing allocation settings
+          rule: self.spec == oldSelf.spec || (has(self.spec.connectionMode) && self.spec.connectionMode
+            == 'Agent' && (!has(oldSelf.spec.connectionMode) || oldSelf.spec.connectionMode
+            != 'Agent') && self.spec.machineID == oldSelf.spec.machineID && has(self.spec.nodeIP)
+            == has(oldSelf.spec.nodeIP) && (!has(self.spec.nodeIP) || self.spec.nodeIP
+            == oldSelf.spec.nodeIP) && has(self.spec.allowBootstrap) == has(oldSelf.spec.allowBootstrap)
+            && (!has(self.spec.allowBootstrap) || self.spec.allowBootstrap == oldSelf.spec.allowBootstrap)
+            && has(self.spec.managedAddress) == has(oldSelf.spec.managedAddress) &&
+            (!has(self.spec.managedAddress) || self.spec.managedAddress == oldSelf.spec.managedAddress))
+            || (has(oldSelf.spec.managedAddress) && oldSelf.spec.managedAddress &&
+            has(self.spec.managedAddress) && self.spec.managedAddress && self.spec.machineID
+            == oldSelf.spec.machineID && has(self.spec.connectionMode) == has(oldSelf.spec.connectionMode)
+            && (!has(self.spec.connectionMode) || self.spec.connectionMode == oldSelf.spec.connectionMode)
+            && has(self.spec.allowBootstrap) == has(oldSelf.spec.allowBootstrap) &&
+            (!has(self.spec.allowBootstrap) || self.spec.allowBootstrap == oldSelf.spec.allowBootstrap)
+            && (!has(oldSelf.status) || !has(oldSelf.status.claim)))
     served: true
     storage: true
     subresources:

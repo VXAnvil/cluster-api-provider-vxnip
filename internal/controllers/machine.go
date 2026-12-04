@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -64,6 +65,9 @@ func (r *MachineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 				action = "reset-nvke"
 			}
 			if err := r.runBootstrap(ctx, &machine, &host, bootstrap.Request{Action: action}); err != nil {
+				if errors.Is(err, bootstrap.ErrPending) {
+					return ctrl.Result{RequeueAfter: allocationPoll}, nil
+				}
 				return ctrl.Result{}, err
 			}
 			machine.Status.BootstrapStarted = false
@@ -90,6 +94,8 @@ func (r *MachineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return r.setStatus(ctx, &machine, "Pending", "HostMissing")
 	case !host.DeletionTimestamp.IsZero():
 		return r.setStatus(ctx, &machine, "Pending", "HostDeleting")
+	case host.Annotations[api.AgentRetiredAnnotation] == "true":
+		return r.setStatus(ctx, &machine, "Pending", "HostRetired")
 	case host.Status.Claim != nil:
 		return r.setStatus(ctx, &machine, "Pending", "HostClaimed")
 	case !controllerutil.ContainsFinalizer(&host, hostFinalizer),
