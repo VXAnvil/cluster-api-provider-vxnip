@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -154,6 +155,52 @@ class ManagerTests(unittest.TestCase):
         value = self.fixture(); value.bundle = self.root / 'runtime'; value.state.update(lan='192.168.50.0/24', profile='compact')
         value.logged = Mock(); value.bootstrap_management()
         self.assertEqual(value.logged.call_args.kwargs['env']['VXNIP_MANAGEMENT_MEMORY_LIMIT'], '4g')
+
+    def fresh_arguments(self):
+        return SimpleNamespace(existing_state=None, state=self.root / 'fresh', name='vxnip-fresh', cluster=None,
+                               address='192.168.50.10', workers=None, profile='compact', preserve_container=[], gpu_workers=False)
+
+    def linux_text(self, path, *args, **kwargs):
+        if str(path) == '/proc/meminfo':
+            return 'MemTotal: 16777216 kB\n'
+        return self.real_read_text(path, *args, **kwargs)
+
+    def test_fresh_manager_without_docker_or_ssh_can_create_installation_record(self):
+        args = self.fresh_arguments()
+        self.real_read_text = Path.read_text
+        def run(argv, **kwargs):
+            self.assertNotIn(argv[0], ['docker', 'ssh', 'scp', 'ssh-keygen'])
+            if argv[1:6] == ['-j', '-4', 'route', 'get', '1.1.1.1']:
+                return SimpleNamespace(stdout=json.dumps([{'prefsrc': '192.168.50.10'}]))
+            if 'address' in argv:
+                return SimpleNamespace(stdout=json.dumps([{'ifname': 'eth0', 'addr_info': [{'local': '192.168.50.10', 'prefixlen': 24}]}]))
+            return SimpleNamespace(stdout=json.dumps([{'dst': '192.168.50.0/24'}]))
+        with patch.object(manager, 'BASE', self.root), patch.object(manager.Path, 'read_text', autospec=True, side_effect=self.linux_text), \
+             patch.object(manager.shutil, 'which', return_value=None), patch.object(manager, 'command', side_effect=run), \
+             patch.object(manager, 'fresh_host') as preflight, \
+             patch.object(manager.node, 'secure_directory', side_effect=lambda path: path.mkdir(parents=True, exist_ok=True)), \
+             patch.object(manager.node, 'machine_identity', return_value='a' * 64):
+            path = manager.initialize(args)
+        saved = json.loads((path / 'state.json').read_text())
+        self.assertEqual(saved['protectedContainers'], {})
+        self.assertEqual(saved['steps'], {})
+        preflight.assert_called_once_with('192.168.50.10', compact=True)
+
+    def test_existing_but_unavailable_docker_is_not_treated_as_a_fresh_host(self):
+        args = self.fresh_arguments()
+        self.real_read_text = Path.read_text
+        def run(argv, **kwargs):
+            if argv[0] == 'docker':
+                self.assertNotIn('check', kwargs)
+                raise RuntimeError('Docker daemon unavailable')
+            return SimpleNamespace(stdout=json.dumps([{'prefsrc': '192.168.50.10'}]))
+        with patch.object(manager, 'BASE', self.root), patch.object(manager.Path, 'read_text', autospec=True, side_effect=self.linux_text), \
+             patch.object(manager.shutil, 'which', return_value='/usr/bin/docker'), patch.object(manager, 'command', side_effect=run), \
+             patch.object(manager, 'fresh_host'), \
+             patch.object(manager.node, 'secure_directory', side_effect=lambda path: path.mkdir(parents=True, exist_ok=True)):
+            with self.assertRaisesRegex(RuntimeError, 'Docker daemon unavailable'):
+                manager.initialize(args)
+        self.assertFalse((args.state / 'state.json').exists())
 
 
 class NetworkTests(unittest.TestCase):

@@ -607,7 +607,10 @@ def initialize(args):
     memory = int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemTotal:'))) * 1024
     profile = args.profile or ('standard' if memory >= 15*1024**3 and shutil.disk_usage(BASE).free >= 40*1024**3 else 'compact')
     fresh_host(address, compact=profile == 'compact')
-    existing = command(['docker', 'ps', '-a', '--format', '{{.Names}}'], check=False).stdout.splitlines()
+    # A fresh Ubuntu host has no Docker executable yet. Inspect existing
+    # containers only when Docker is installed; dependencies installs it later.
+    # An installed but unavailable daemon is an error, not an empty host.
+    existing = command(['docker', 'ps', '-a', '--format', '{{.Names}}']).stdout.splitlines() if shutil.which('docker') else []
     if set(existing) != set(args.preserve_container):
         raise ValueError('A 上有未明确保留的容器，未接管或删除现有资源；请先核对 --preserve-container。')
     protected = container_snapshot(existing)
