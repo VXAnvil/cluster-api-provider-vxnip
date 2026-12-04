@@ -414,8 +414,8 @@ class Installer:
         save(self.journal, self.state)
         with Activity(label):
             action()
-        self.state["steps"][name] = "complete"
-        save(self.journal, self.state)
+            self.state["steps"][name] = "complete"
+            save(self.journal, self.state)
 
     def bootstrap(self):
         body = {"hardware": early_inventory(self.identity, self.node_ip), "nodeIP": self.node_ip,

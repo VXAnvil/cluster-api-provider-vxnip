@@ -3,6 +3,7 @@
 import base64
 import importlib.util
 import io
+import itertools
 import json
 from pathlib import Path
 import sys
@@ -96,6 +97,14 @@ class ManagerTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'interrupted'):
             value.phase('management', '启动管理端', action, completed=lambda: False)
         action.assert_not_called()
+
+    def test_wait_timeout_never_prints_success(self):
+        value = self.fixture(); output = io.StringIO()
+        with patch('sys.stdout', output), patch.object(manager.time, 'monotonic', side_effect=itertools.count()), patch.object(manager.time, 'sleep'):
+            with self.assertRaisesRegex(RuntimeError, 'timed out'):
+                value.wait('Waiting for CP', lambda: False, seconds=1)
+        self.assertIn('❌ Waiting for CP', output.getvalue())
+        self.assertNotIn('✅', output.getvalue())
 
     def test_matching_completion_receipt_recovers_lost_reply(self):
         value = self.fixture(); value.state['steps']['management'] = 'started'; action = Mock()

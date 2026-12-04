@@ -159,7 +159,7 @@ class Manager:
                 except (RuntimeError, ValueError, KeyError):
                     pass
                 time.sleep(4)
-        raise RuntimeError(label + ' timed out. State and logs are preserved; check sudo vxnip-manager status.')
+            raise RuntimeError(label + ' timed out. State and logs are preserved; check sudo vxnip-manager status.')
 
     def logged(self, args, env=None, timeout=1200):
         with (self.path / 'install.log').open('a') as output:
@@ -179,7 +179,7 @@ class Manager:
         self.state['steps'][name] = 'started'; self.save()
         with node.Activity(label):
             action()
-        self.state['steps'][name] = 'complete'; self.save()
+            self.state['steps'][name] = 'complete'; self.save()
 
     def runtime(self):
         manifest = json.loads((ROOT / 'skills/vxnip-cluster/references/runtime-artifacts.json').read_text())

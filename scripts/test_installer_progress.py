@@ -47,6 +47,16 @@ class ProgressTests(unittest.TestCase):
         self.assertIn('❌ Waiting for enrollment', output.getvalue())
         self.assertNotIn('✅', output.getvalue())
 
+    def test_checkpoint_failure_never_announces_step_success(self):
+        value = object.__new__(node.Installer)
+        value.state = {'steps': {}}; value.journal = Path('/unused-test-journal')
+        output = io.StringIO()
+        with patch('sys.stdout', output), patch.object(node, 'save', side_effect=[None, OSError('disk full')]):
+            with self.assertRaisesRegex(OSError, 'disk full'):
+                value.step('node', 'Preparing node', lambda: None)
+        self.assertIn('❌ Preparing node', output.getvalue())
+        self.assertNotIn('✅', output.getvalue())
+
     def test_nested_stage_updates_heartbeat_without_creating_another_thread(self):
         output = io.StringIO()
         with patch('sys.stdout', output):
