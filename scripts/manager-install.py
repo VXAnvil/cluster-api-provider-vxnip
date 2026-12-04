@@ -622,7 +622,7 @@ def initialize(args):
     data = {'schema': 1, 'name': args.name, 'cluster': args.cluster or args.name.replace('vxnip-', 'vxnip-w-', 1),
             'address': address, 'interface': interface['ifname'], 'lan': lan, 'arch': node.architecture(),
             'installationID': secrets.token_hex(16), 'workers': args.workers or 1, 'slots': {}, 'steps': {},
-            'profile': profile, 'protectedContainers': protected, 'gpuWorkers': args.gpu_workers,
+            'profile': profile, 'protectedContainers': protected, 'gpuWorkers': args.gpu_workers is not False,
             'siteState': str(path / 'site'), 'networks': choose_networks(routes), 'machineID': node.machine_identity()}
     node.save(path / 'state.json', data)
     return path
@@ -637,7 +637,8 @@ def main():
     parser.add_argument('--workers', type=int)
     parser.add_argument('--profile', choices=['standard', 'compact'])
     parser.add_argument('--preserve-container', action='append', default=[])
-    parser.add_argument('--gpu-workers', action='store_true', help='Install a device plugin for reported NVIDIA workers with an already prepared CDI runtime')
+    parser.add_argument('--gpu-workers', dest='gpu_workers', action='store_true', default=None, help='Automatically expose detected GPU Workers (default for new sites)')
+    parser.add_argument('--no-gpu-workers', dest='gpu_workers', action='store_false', help='Disable automatic GPU device-plugin installation')
     parser.add_argument('--existing-state', type=Path)
     parser.add_argument('action', nargs='?', default='install', choices=['install', 'status', 'invite', 'reconcile', 'remove-worker', 'delete-cp', 'delete-manager'])
     parser.add_argument('slot', nargs='?', default='worker-1')
@@ -662,6 +663,8 @@ def main():
         if manager.state['machineID'] != node.machine_identity():
             raise ValueError('Manager state belongs to another machine; state is preserved.')
         if args.action == 'install':
+            if args.gpu_workers is not None and manager.state.get('gpuWorkers') != args.gpu_workers:
+                manager.state['gpuWorkers'] = args.gpu_workers; manager.save()
             manager.check_recipe()
             manager.install()
         elif args.action == 'status':

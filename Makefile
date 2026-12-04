@@ -34,6 +34,7 @@ test:
 	$(PYTHON) scripts/test_vxnip_kubeadm.py
 	$(PYTHON) scripts/test_node_agent.py
 	$(PYTHON) scripts/test_node_install.py
+	$(PYTHON) scripts/test_node_gpu.py
 	$(PYTHON) scripts/test_installer_progress.py
 	$(PYTHON) scripts/test_manager_install.py
 	$(PYTHON) scripts/test_manager_remove.py

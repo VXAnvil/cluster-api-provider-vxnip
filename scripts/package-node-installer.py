@@ -14,6 +14,7 @@ FILES = [
     "scripts/ovn-portmap.py", "scripts/install-node-agent.sh", "scripts/vxnip-node-agent.py",
     "internal/discovery/probe.py", "config/vxnip-ovn-portmap.service", "config/node-install-runtime.json",
     "scripts/node-network.py",
+    "scripts/node-gpu.py",
     "scripts/verify-prepared-node.py",
 ]
 

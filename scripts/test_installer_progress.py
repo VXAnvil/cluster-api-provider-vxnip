@@ -69,7 +69,7 @@ class ProgressTests(unittest.TestCase):
         self.assertIn('⏳ Waiting for CP enrollment · ', output.getvalue())
 
     def test_installer_messages_and_prompts_are_english(self):
-        for name in ['node-install.py', 'manager-install.py', 'manager-remove.py', 'manager-upgrade.py', 'installer-shell.py']:
+        for name in ['node-install.py', 'node-gpu.py', 'manager-install.py', 'manager-remove.py', 'manager-upgrade.py', 'installer-shell.py']:
             self.assertNotRegex((ROOT / 'scripts' / name).read_text(), r'[\u3400-\u9fff]', name)
 
     def test_bash_bootstrap_installs_missing_tools_without_python_or_ssh(self):

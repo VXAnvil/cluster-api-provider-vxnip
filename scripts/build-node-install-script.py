@@ -13,7 +13,10 @@ exec /usr/bin/python3 - "$@" <<'VXNIP_NODE_INSTALLER_PYTHON'
 
 
 def content():
-    return HEADER + (ROOT / "scripts/node-install.py").read_text() + "\nVXNIP_NODE_INSTALLER_PYTHON\n"
+    source = (ROOT / 'scripts/node-install.py').read_text()
+    gpu = (ROOT / 'scripts/node-gpu.py').read_text()
+    embedded = '_VXNIP_GPU_SOURCE = ' + repr(gpu) + '\n_VXNIP_INSTALLER_SOURCE = ' + repr(source) + '\n'
+    return HEADER + embedded + source + "\nVXNIP_NODE_INSTALLER_PYTHON\n"
 
 
 if __name__ == "__main__":

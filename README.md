@@ -12,6 +12,8 @@ For existing management sites, follow [outbound Agent enrollment](docs/agent-enr
 
 The standalone [node installer](install-node.sh) asks for a manager address and invitation code. It detects AMD64/ARM64, verifies the manager's certificate against the invitation, downloads checksum-pinned native components, prepares dependencies and an isolated runtime, and enrolls its locally generated identity. No source checkout, manual machine hash, preinstalled Docker/containerd or invitation directory transfer is required. See [one-command installation](docs/agent-enrollment.md#one-command-node-installation).
 
+Fresh NVIDIA Workers also prepare their driver and Container Toolkit automatically, preserve working installations, and resume after a required reboot. See [automatic NVIDIA dependencies](docs/agent-enrollment.md#automatic-nvidia-dependencies).
+
 The local [manager installer](install-manager.sh) creates a management site and Docker control plane. The manager installer and invitation-bound automatic Worker allocation are experimental; full fresh-site acceptance is pending the operator's manual run.
 
 The standalone [removal entry point](uninstall.sh) removes a Worker, a workload cluster with its Docker control plane, or the management cluster in dependency order. It waits for local Agent reset receipts before deleting the control plane. See [removal and teardown](docs/agent-enrollment.md#removal-and-teardown).

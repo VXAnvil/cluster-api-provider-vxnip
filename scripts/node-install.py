@@ -22,6 +22,7 @@ import sys
 import tarfile
 import threading
 import time
+import types
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -43,6 +44,20 @@ class InstallError(Exception):
 
 class InvitationError(InstallError):
     pass
+
+
+class RebootPending(InstallError):
+    waiting_for_reboot = True
+
+
+def gpu_source():
+    return globals().get('_VXNIP_GPU_SOURCE') or Path(__file__).with_name('node-gpu.py').read_text()
+
+
+def gpu_module():
+    value = types.ModuleType('vxnip_node_gpu')
+    exec(compile(gpu_source(), 'vxnip-node-gpu', 'exec'), value.__dict__)
+    return value
 
 
 def say(message):
@@ -94,7 +109,8 @@ class Activity:
             return False
         self.stopped.set(); self.thread.join()
         elapsed = int(time.monotonic() - self.started)
-        say(('✅ ' if kind is None else '❌ ') + self.initial + ' · ' + str(elapsed) + 's')
+        marker = '✅ ' if kind is None else '⚠️ ' if getattr(value, 'waiting_for_reboot', False) else '❌ '
+        say(marker + self.initial + ' · ' + str(elapsed) + 's')
         return False
 
 
@@ -328,7 +344,7 @@ def extract(archive, destination, limit):
 
 
 class Installer:
-    def __init__(self, server, code, node_ip=None, reuse_prepared=False):
+    def __init__(self, server, code, node_ip=None, reuse_prepared=False, gpu_mode=None):
         self.server, host, port = endpoint(server)
         secret, pin = invitation(code)
         self.tls, self.ca = trust_manager(host, port, pin)
@@ -348,6 +364,11 @@ class Installer:
         discovered = not self.state.get('steps') and Path('/etc/systemd/system/vxnip-nvke-containerd.service').is_file()
         self.reuse_prepared = bool(reuse_prepared or self.state.get('reusePrepared', discovered))
         self.state['reusePrepared'] = self.reuse_prepared
+        self.gpu_mode = gpu_mode or self.state.get('gpuMode', 'auto')
+        if self.state.get('gpuMode', self.gpu_mode) != self.gpu_mode and any(name in self.state['steps'] for name in ('host', 'node')):
+            raise InstallError('GPU mode cannot change after host preparation; preserve the original journal.')
+        self.state['gpuMode'] = self.gpu_mode
+        self.gpu_enabled = False
         save(self.journal, self.state)
         self.tree, self.cache = STATE / "bundle", STATE / "downloads"
         secure_directory(self.cache)
@@ -496,6 +517,57 @@ class Installer:
     def verify_prepared(self):
         self.run_command(['python3', str(self.tree / 'scripts/verify-prepared-node.py'), str(STATE / 'node/artifacts')])
 
+    def prepare_gpu(self):
+        gpu = gpu_module()
+        with Activity('Detecting and preparing NVIDIA GPU dependencies'):
+            try:
+                self.gpu_setup = gpu.GPU(STATE, self.run_command, save, secure_directory, Activity, say, self.gpu_mode,
+                                         atomic_file=atomic, prepared=self.reuse_prepared)
+                self.gpu_enabled = self.gpu_setup.prepare()
+            except gpu.RebootRequired as error:
+                self.state['steps']['gpu'] = 'waiting-reboot'; save(self.journal, self.state)
+                self.enable_resume()
+                raise RebootPending(str(error)) from None
+            except RuntimeError as error:
+                raise InstallError(str(error)) from None
+            self.state['steps']['gpu'] = 'complete'; save(self.journal, self.state)
+
+    def enable_resume(self):
+        source = globals().get('_VXNIP_INSTALLER_SOURCE') or Path(__file__).read_text()
+        content = '_VXNIP_GPU_SOURCE = ' + repr(gpu_source()) + '\n_VXNIP_INSTALLER_SOURCE = ' + repr(source) + '\n' + source
+        target = STATE / 'resume-installer.py'
+        atomic(target, content.encode(), 0o600)
+        unit = Path('/etc/systemd/system/vxnip-node-install-resume.service')
+        import shlex
+        command = shlex.join(['/usr/bin/python3', str(target), '--state-dir', str(STATE)])
+        content = '''[Unit]
+Description=Resume VXNIP node installation after GPU driver reboot
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=oneshot
+UMask=0077
+Environment=LC_ALL=C
+ExecStart=''' + command + '''
+SuccessExitStatus=75
+TimeoutStartSec=infinity
+[Install]
+WantedBy=multi-user.target
+'''
+        if unit.exists() and ('Description=Resume VXNIP node installation after GPU driver reboot' not in unit.read_text() or command not in unit.read_text()):
+            raise InstallError('Another installer resume service exists; its configuration was not overwritten.')
+        atomic(unit, content.encode(), 0o644)
+        self.run_command(['systemctl', 'daemon-reload'])
+        self.run_command(['systemctl', 'enable', unit.name])
+        self.state['resumeEnabled'] = True; save(self.journal, self.state)
+        say('⚠️ Progress is saved. After reboot, follow: journalctl -u vxnip-node-install-resume -f')
+
+    def disable_resume(self):
+        if self.state.get('resumeEnabled'):
+            # Do not stop our own running oneshot service before saving success.
+            self.run_command(['systemctl', 'disable', 'vxnip-node-install-resume.service'])
+            self.state['resumeEnabled'] = False; save(self.journal, self.state)
+
     def install_agent(self):
         secure_directory(STATE / "invitation")
         save(STATE / "invitation/config.json", {"endpoint": self.server, "nodeIP": self.node_ip,
@@ -518,6 +590,9 @@ class Installer:
             self.bootstrap()
         self.step("dependencies", "Preparing dependencies", self.dependencies, replay_safe=True)
         self.step("downloads", "Downloading and verifying node components", self.runtimes, replay_safe=True)
+        if self.reuse_prepared:
+            self.verify_prepared()
+        self.prepare_gpu()
         profile = self.tree / 'config/site-network.json'
         if 'host' not in self.state['steps'] and profile.exists():
             self.run_command(['python3', str(self.tree / 'scripts/node-network.py'), 'check',
@@ -532,6 +607,14 @@ class Installer:
             self.step('node', 'Verifying the existing isolated runtime', self.verify_prepared, replay_safe=True)
         else:
             self.step("node", "Starting the isolated node runtime", self.prepare_node)
+            if self.gpu_enabled:
+                # This separate idempotent step accepts only our exact CPU or
+                # GPU config and our isolated service. A lost restart reply
+                # can resume without replaying host preparation.
+                try:
+                    self.gpu_setup.configure_fresh_runtime()
+                except RuntimeError as error:
+                    raise InstallError(str(error)) from None
         self.step("agent", "Installing and starting the node Agent", self.install_agent, replay_safe=True)
         print("Waiting for manager enrollment...", flush=True)
         registered = wait_for_registration(self.server, timeout=120)
@@ -540,6 +623,7 @@ class Installer:
             print("Cluster allocation is automatic for an invited worker slot. The Agent starts on boot.", flush=True)
             self.state.pop("invitation", None)
             save(self.journal, self.state)
+            self.disable_resume()
             return
         raise InstallError("Components are installed; enrollment is pending. Check journalctl -u vxnip-node-agent. The service retries when connectivity returns.")
 
@@ -592,6 +676,12 @@ def installed_node(server):
     if not wait_for_registration(server, minimum_seen):
         raise InstallError("Node Agent is running, but the manager has not confirmed it online. Check connectivity and rerun the same command; no reinstall is needed.")
     say("✅ Node is installed and online. Existing identity and allocation are preserved.")
+    journal = STATE / 'journal.json'
+    if journal.exists():
+        saved = json.loads(journal.read_text())
+        if saved.get('resumeEnabled'):
+            subprocess.run(['systemctl', 'disable', 'vxnip-node-install-resume.service'], check=True)
+            saved['resumeEnabled'] = False; save(journal, saved)
 
 
 def terminal_available():
@@ -680,7 +770,7 @@ def switch_manager(server=None, code=None):
             subprocess.run(['ip', '-4', 'route', 'del', destination, 'via', profile['managerIP'], 'dev', routes[0]['dev']], check=True)
     if receipts.exists():
         receipts.rename(backup / 'receipts')
-    names = ['journal.json', 'invitation']
+    names = ['journal.json', 'invitation', 'gpu.json']
     if server is None:
         names.append('reconnect.json')
     for name in names:
@@ -720,6 +810,7 @@ def main():
     parser.add_argument('--retire', action='store_true', help='After normal release, retire and back up the current connection locally')
     parser.add_argument('--state-dir', type=Path)
     parser.add_argument('--reuse-prepared', action='store_true', help='Verify and preserve existing isolated VXNIP/GPU preparation after normal release')
+    parser.add_argument('--gpu', choices=['auto', 'off', 'required'], help='Auto-prepare NVIDIA drivers and Toolkit when a GPU is detected (default: auto)')
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("Run the installer with sudo.")
@@ -789,7 +880,7 @@ def main():
             raise InstallError("Enter the invitation in a terminal, or provide --invite-file.")
         while True:
             try:
-                Installer(canonical, code, args.node_ip, args.reuse_prepared).run()
+                Installer(canonical, code, args.node_ip, args.reuse_prepared, args.gpu).run()
                 (STATE / 'reconnect.json').unlink(missing_ok=True)
                 return
             except InvitationError as error:
@@ -802,6 +893,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except RebootPending as error:
+        print('⚠️ ' + str(error), file=sys.stderr)
+        sys.exit(75)
     except InstallError as error:
         print(str(error), file=sys.stderr)
         sys.exit(1)
