@@ -81,7 +81,7 @@ class InstallerTests(unittest.TestCase):
              patch.object(install, 'trust_manager'), patch.object(install.ssl, 'create_default_context'), \
              patch.object(install, 'urlopen', side_effect=HTTPError('https://old-manager', 409, '', {}, io.BytesIO())), \
              patch.object(install.subprocess, 'run') as local:
-            with self.assertRaisesRegex(install.InstallError, '尚未释放'):
+            with self.assertRaisesRegex(install.InstallError, 'has not released'):
                 install.switch_manager('https://new-manager:19443', 'vxnip1.'+'b'*64+'.'+'c'*64)
         local.assert_not_called(); self.assertEqual(json.loads(config.read_text()), data)
 

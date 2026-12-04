@@ -109,13 +109,31 @@ python3 scripts/issue-agent-invitation.py \
 
 Give the displayed manager address and invitation code to the machine owner through a private channel. Each code belongs to the first machine that claims it. An optional `--output /private/invitation` writes the code to a private file instead of standard output. The code contains the manager certificate fingerprint, so its CA does not need to be copied separately. First use binds the invitation to the node's generated identity and random credential using an atomic Kubernetes update. An unclaimed code expires after 15 minutes; its bound installation can finish or resume for two hours. Reuse by another machine or credential is rejected.
 
-On an unallocated Ubuntu 22.04/24.04 AMD64/ARM64 machine, download the standalone shell entry point from this development branch and run it locally:
+On an unallocated Ubuntu 22.04/24.04 AMD64/ARM64 machine, run the standalone entry point locally. An empty or absent `~/.ssh` directory is supported: no SSH client configuration, keys, SSH server, or passwordless sudo setup is required.
+
+For a fresh Ubuntu installation without curl or Python, this single block prepares the download tools, verifies the entry script and starts it. Use a local terminal with administrator privileges and Internet access:
 
 ```sh
-curl -fL https://raw.githubusercontent.com/VXAnvil/cluster-api-provider-vxnip/codex/agent-enrollment/install-node.sh \
-  -o /tmp/vxnip-install.sh
-sudo bash /tmp/vxnip-install.sh
+sudo bash <<'VXNIP'
+set -euo pipefail
+export LC_ALL=C
+printf '⏳ Preparing download tools\n'
+apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends curl ca-certificates
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+base=https://raw.githubusercontent.com/VXAnvil/cluster-api-provider-vxnip/codex/agent-enrollment
+entry=install-node.sh
+curl --proto '=https' --proto-redir '=https' -fL --retry 3 "$base/$entry" -o "$work/$entry"
+curl --proto '=https' --proto-redir '=https' -fL --retry 3 "$base/$entry.sha256" -o "$work/$entry.sha256"
+(cd "$work" && sha256sum -c "$entry.sha256")
+bash "$work/$entry"
+VXNIP
 ```
+
+For a fresh A (manager plus Docker workload CP), use Ubuntu 24.04 and change `entry=install-node.sh` to `entry=install-manager.sh` in the same block. The manager bootstraps Docker automatically; a Worker downloads its isolated containerd/runc automatically. Alternatively, transfer the verified standalone script through a local console/USB and run `sudo bash install-manager.sh` or `sudo bash install-node.sh`; the scripts bootstrap missing base packages without Python. A still requires its documented RAM/disk resources and a standard Ubuntu kernel. OS installation, network setup and NVIDIA driver/Container Toolkit installation are outside this dependency bootstrap.
+
+Installer prompts and progress are in English. Quiet operations print `⏳` heartbeats every 10 seconds with the current stage and elapsed time, including dependency installation, runtime extraction, manager startup, enrollment and removal waits. Downloads include the received MiB and a percentage when the size is known. `✅` means the step returned successfully; `❌` means the step failed. A heartbeat indicates that the installer is alive, not that the operation has succeeded. Detailed command output stays in the displayed private log.
 
 For a pinned deployment, replace the branch name in that URL with the reviewed full commit ID. The script prompts only for the manager address and invitation code; code entry is hidden. A bare IP or domain uses HTTPS on port 19443; an explicit `https://` URL keeps its specified port (or 443). Invalid address syntax and malformed/expired/used codes can be corrected in the same terminal session. This development installer is separate from the older published SSH runtime/skill release. Update the manager controller alongside the installer so it provides the authenticated, read-only online-status API.
 

@@ -82,23 +82,23 @@ def container_snapshot(names):
 
 def fresh_host(address, compact=False):
     if os.geteuid() != 0:
-        raise ValueError('请使用 sudo bash 运行管理端安装命令。')
+        raise ValueError('Run the manager installer with sudo bash.')
     release = dict(line.split('=', 1) for line in Path('/etc/os-release').read_text().splitlines() if '=' in line)
     if release.get('ID', '').strip('"') != 'ubuntu' or release.get('VERSION_ID', '').strip('"') != '24.04':
-        raise ValueError('新管理端当前支持 Ubuntu 24.04。')
+        raise ValueError('New managers currently require Ubuntu 24.04.')
     node.preflight()
     memory = int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemTotal:'))) * 1024
     required_memory = (7.4 if compact else 15) * 1024**3
     required_disk = (14 if compact else 40) * 1024**3
     if memory < required_memory or shutil.disk_usage(BASE).free < required_disk:
-        raise ValueError('轻量档位需要 8 GiB 内存、14 GiB 可用磁盘。' if compact else '标准档位需要 16 GiB 内存、40 GiB 可用磁盘。')
+        raise ValueError('Compact profile requires 8 GiB RAM and 14 GiB free disk.' if compact else 'Standard profile requires 16 GiB RAM and 40 GiB free disk.')
     if not Path('/boot/config-' + os.uname().release).is_file():
-        raise ValueError('请先安装当前 Ubuntu 内核对应的 config 文件。')
+        raise ValueError('Install the config file for the running Ubuntu kernel first.')
     assigned = json.loads(command(['ip', '-j', '-4', 'address', 'show']).stdout)
     if not any(a.get('local') == address for i in assigned for a in i.get('addr_info', [])):
-        raise ValueError('管理地址未分配给本机网卡。')
+        raise ValueError('Manager address is not assigned to a local interface.')
     if not ipaddress.IPv4Address(address).is_private or ipaddress.IPv4Address(address).is_loopback:
-        raise ValueError('请使用本机局域网 IPv4 地址。')
+        raise ValueError('Use this machine LAN IPv4 address.')
 
 
 class Manager:
@@ -123,7 +123,7 @@ class Manager:
         previous = self.state.get('recipeHash')
         if previous and previous != source:
             if any(value == 'started' for value in self.state['steps'].values()):
-                raise ValueError('上次安装尚未确认完成，请先使用原版本入口继续；原状态已保留。')
+                raise ValueError('Previous installation is incomplete. Continue with the original installer version; state is preserved.')
             if self.state['steps'].get('cluster') == 'complete':
                 # A subsequent installer updates its provider and bundle only.
                 # It never recreates the management cluster, CP or allocations.
@@ -145,40 +145,40 @@ class Manager:
         if result.returncode:
             with (self.path / 'install.log').open('a') as output:
                 output.write(result.stdout + result.stderr)
-            raise RuntimeError('NVKE 操作未完成，私有诊断日志：' + str(self.path / 'install.log'))
+            raise RuntimeError('NVKE operation failed. Private diagnostic log: ' + str(self.path / 'install.log'))
         return result.stdout
 
     def wait(self, label, check, seconds=600):
-        print(label + '…', flush=True)
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            try:
-                value = check()
-                if value:
-                    return value
-            except (RuntimeError, ValueError, KeyError):
-                pass
-            time.sleep(4)
-        raise RuntimeError(label + '超时；现场和日志已保留，请用 sudo vxnip-manager status 检查。')
+        with node.Activity(label):
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                try:
+                    value = check()
+                    if value:
+                        return value
+                except (RuntimeError, ValueError, KeyError):
+                    pass
+                time.sleep(4)
+        raise RuntimeError(label + ' timed out. State and logs are preserved; check sudo vxnip-manager status.')
 
     def logged(self, args, env=None, timeout=1200):
         with (self.path / 'install.log').open('a') as output:
             result = subprocess.run(args, env=env or self.env, stdin=subprocess.DEVNULL,
                                     stdout=output, stderr=subprocess.STDOUT, timeout=timeout)
         if result.returncode:
-            raise RuntimeError('当前步骤未完成，诊断日志：' + str(self.path / 'install.log'))
+            raise RuntimeError('Step failed. Private diagnostic log: ' + str(self.path / 'install.log'))
 
     def phase(self, name, label, action, completed=None, replay_safe=False):
         phase = self.state['steps'].get(name)
         if phase == 'complete':
-            print('已完成：' + label, flush=True); return
+            print('✅ Already complete: ' + label, flush=True); return
         if phase == 'started' and not replay_safe:
             if completed and completed():
                 self.state['steps'][name] = 'complete'; self.save(); return
-            raise RuntimeError('上次“' + label + '”中断；请保留安装状态检查日志，未自动重复系统变更。')
-        print(label + '…', flush=True)
+            raise RuntimeError('Previous step ' + label + ' was interrupted. Preserve state and inspect the private log; system changes were not replayed.')
         self.state['steps'][name] = 'started'; self.save()
-        action()
+        with node.Activity(label):
+            action()
         self.state['steps'][name] = 'complete'; self.save()
 
     def runtime(self):
@@ -190,12 +190,12 @@ class Manager:
         receipt = work / 'runtime-receipt.json'
         if destination.exists():
             if not receipt.exists() or json.loads(receipt.read_text()) != asset:
-                raise ValueError('管理运行时缺少匹配回执，请保留现场。')
+                raise ValueError('Management runtime has no matching receipt. Preserve installation state.')
             archive = work / 'manager.tar.gz'
             if archive.is_file() and node.sha256(archive) == asset['sha256']:
                 archive.unlink()
             return
-        archive = node.download(asset['url'], work / 'manager.tar.gz', asset['sha256'], asset['size'], label='管理端运行时')
+        archive = node.download(asset['url'], work / 'manager.tar.gz', asset['sha256'], asset['size'], label='Management runtime')
         with tempfile.TemporaryDirectory(dir=work, prefix='.unpack-') as temp:
             source = assets.unpack(archive, Path(temp), asset, manifest['sources'])
             source.rename(destination)
@@ -206,7 +206,7 @@ class Manager:
         spec = json.loads((ROOT / 'config/manager-install-runtime.json').read_text())
         image = spec['controllerImage']
         if not re.fullmatch(r'ghcr.io/vxanvil/cluster-api-provider-vxnip@sha256:[0-9a-f]{64}', image):
-            raise ValueError('管理控制器镜像必须固定到 SHA-256。')
+            raise ValueError('Manager controller image must be pinned to a SHA-256 digest.')
         self.logged(['docker', 'pull', image])
         container = command(['docker', 'create', '--label', OWNER + '=' + self.state['installationID'], image]).stdout.strip()
         try:
@@ -250,7 +250,7 @@ class Manager:
         value = json.loads(result.stdout)[0]
         labels = value.get('Config', {}).get('Labels', {}) if kind == 'container' else value.get('Labels', {})
         if labels.get(OWNER) != self.state['installationID']:
-            raise ValueError('Docker 资源已由其他安装占用：' + name)
+            raise ValueError('Docker resource belongs to another installation: ' + name)
         return value
 
     def docker_cp(self):
@@ -277,7 +277,7 @@ class Manager:
                     '-p', '0.0.0.0::6443/tcp', '-p', '0.0.0.0::15005/tcp', '-p', '0.0.0.0::6081/udp', image]
             command(args)
         self.state['cpContainer'] = container; self.save()
-        self.wait('等待 CP 本地运行时', lambda: command(['docker', 'exec', container, 'ctr', '--namespace', 'k8s.io', 'version'], check=False).returncode == 0)
+        self.wait('Waiting for the CP local runtime', lambda: command(['docker', 'exec', container, 'ctr', '--namespace', 'k8s.io', 'version'], check=False).returncode == 0)
         self.logged(['docker', 'exec', container, 'bash', '-ec', '''set -o pipefail
 if [[ ! -f /var/lib/vxnip-images-imported ]]; then
  for archive in /usr/lib/nvke/k8s-matrix/v1.36.3/*/*.tgz /usr/lib/nvke/cni-ovn/2.4.2/*.tgz; do
@@ -291,18 +291,18 @@ if [[ -f /etc/sudoers.d/vxnip ]]; then
 fi
 test -z "$(ss -H -ltn 'sport = :22')"
 '''], timeout=900)
-        self.wait('等待 CP 系统初始化', lambda: 'status: done' in command(['docker', 'exec', container, 'cloud-init', 'status'], check=False).stdout)
+        self.wait('Waiting for CP system initialization', lambda: 'status: done' in command(['docker', 'exec', container, 'cloud-init', 'status'], check=False).stdout)
 
     def issue(self, slot, machine_id=None, node_ip=None):
         previous = self.state['slots'].get(slot)
         if previous and previous.get('disabled'):
-            raise ValueError('此工作位已移除，原退出记录保留；不会通过重新签发邀请码隐式恢复分配。')
+            raise ValueError('Worker slot was removed; its departure record is retained. Issuing an invitation cannot reactivate it.')
         if previous and previous.get('host'):
-            raise ValueError('这个工作位已绑定机器，请保留身份并正常管理原节点。')
+            raise ValueError('This worker slot is already bound. Preserve its identity and manage the existing node.')
         if previous:
             record = json.loads(self.k('get', 'secret', previous['secret'], '--ignore-not-found', '-o', 'json') or 'null')
             if record and record.get('data', {}).get('machineID'):
-                raise ValueError('邀请码已有机器领取，请等待安装或检查该机器，不会替换其身份。')
+                raise ValueError('Invitation has been claimed. Wait for installation or inspect that machine; its identity is preserved.')
             if record:
                 # Expire using the version we observed. A concurrent first
                 # claim wins the CAS and prevents invitation replacement.
@@ -343,16 +343,16 @@ test -z "$(ss -H -ltn 'sport = :22')"
             command(['docker', 'exec', container, 'mkdir', '-p', '/opt/vxnip-agent-source'])
             result = subprocess.run(['docker', 'exec', '-i', container, 'tar', '-xf', '-', '-C', '/opt/vxnip-agent-source'], input=data.getvalue(), capture_output=True)
             if result.returncode:
-                raise RuntimeError('CP 本地 Agent 安装文件准备失败。')
+                raise RuntimeError('Failed to stage CP Agent files locally.')
             self.logged(['docker', 'exec', container, 'bash', '-ec',
                          'install -m 0755 /opt/vxnip-agent-source/scripts/vxnip-kubeadm /usr/local/sbin/vxnip-kubeadm; bash /opt/vxnip-agent-source/scripts/install-node-agent.sh /opt/vxnip-agent-source/invitation; rm -rf /opt/vxnip-agent-source/invitation'])
         else:
             check = command(['docker', 'exec', container, 'python3', '-c',
                              'import json,pathlib;v=json.loads(pathlib.Path("/etc/vxnip-agent/config.json").read_text());print(json.dumps({k:v[k] for k in ["endpoint","machineID"]}))']).stdout
             if json.loads(check) != {'endpoint': 'https://' + self.state['address'] + ':19443', 'machineID': machine}:
-                raise ValueError('CP 已连接其他管理端，原配置已保留。')
+                raise ValueError('CP is connected to another manager; its configuration is preserved.')
             self.logged(['docker', 'exec', container, 'systemctl', 'enable', '--now', 'vxnip-node-agent.service'])
-        self.wait('等待 CP 主动报到', lambda: self.verified_host(host))
+        self.wait('Waiting for CP enrollment', lambda: self.verified_host(host))
         self.state['cpHost'] = host
         self.state['slots']['control-plane'] = {'host': host}; self.save()
 
@@ -378,20 +378,20 @@ test -z "$(ss -H -ltn 'sport = :22')"
         matches = [c for c in collection(self.nvke('get', 'clusters', '-o', 'json'), 'clusters') if c['name'] == cluster]
         if matches:
             if not path.exists() or json.loads(path.read_text()) != request:
-                raise ValueError('集群名称已有其他请求，原集群已保留。')
+                raise ValueError('Cluster name is used by another request; the existing cluster is preserved.')
         else:
             node.save(path, request)
             self.nvke('create', 'cluster', '-f', str(path))
-        self.wait('等待业务集群 API', lambda: self.workload_api(), seconds=900)
+        self.wait('Waiting for the workload API', lambda: self.workload_api(), seconds=900)
         self.configure_ovn()
-        self.wait('等待业务 CP 就绪', lambda: self.cp_ready(), seconds=600)
+        self.wait('Waiting for workload CP readiness', lambda: self.cp_ready(), seconds=600)
 
     def workload_api(self):
         self.nvke('get', 'kubeconfig', self.state['cluster'], '--output-file', str(self.path / 'workload.kubeconfig'))
         path = self.path / 'workload.kubeconfig'; path.chmod(0o600)
         expected = 'https://' + self.state['networks']['cp'] + ':6443'
         if self.w('config', 'view', '--minify', '-o', 'jsonpath={.clusters[0].cluster.server}') != expected:
-            raise ValueError('业务 API 地址与本次安装不匹配。')
+            raise ValueError('Workload API address does not match this installation.')
         return self.w('get', '--raw=/readyz') == 'ok'
 
     def configure_ovn(self):
@@ -411,7 +411,7 @@ test -z "$(ss -H -ltn 'sport = :22')"
                   'MANAGER_IP': self.state['address'], 'WORKER_IP': address, 'TRANSPORT': 'agent'}
         content = ''.join(key + '=' + shlex.quote(value) + '\n' for key, value in values.items())
         if path.exists() and path.read_text() != content:
-            raise ValueError('工作位的网络地址已变化，请先核对原分配。')
+            raise ValueError('Worker slot network address changed. Check the original allocation first.')
         node.atomic(path, content.encode())
         self.logged(['bash', str(ROOT / 'scripts/configure-vxnip-manager-network.sh'), '--install', str(path)])
 
@@ -435,7 +435,7 @@ test -z "$(ss -H -ltn 'sport = :22')"
                 import base64
                 machine = base64.b64decode(encoded).decode()
                 if not re.fullmatch(r'[0-9a-f]{64}', machine):
-                    raise ValueError('邀请码绑定的机器身份无效。')
+                    raise ValueError('Invitation is bound to an invalid machine identity.')
                 host_name = 'host-' + machine[:32]
             else:
                 host_name = record['host']
@@ -443,12 +443,12 @@ test -z "$(ss -H -ltn 'sport = :22')"
             if host is None:
                 continue
             if any(r.get('host') == host_name for name, r in self.state['slots'].items() if name != slot):
-                raise ValueError('同一机器不能绑定两个工作位。')
+                raise ValueError('A machine cannot be bound to two worker slots.')
             if host.get('status', {}).get('claim') and not record.get('host'):
-                raise ValueError('新报到机器已有其他分配，原分配已保留。')
+                raise ValueError('Newly enrolled machine has another allocation; the original allocation is preserved.')
             claim = host.get('status', {}).get('claim')
             if claim and not claim.get('name', '').startswith(self.state['cluster'] + '-'):
-                raise ValueError('工作位已有其他集群分配，原分配已保留。')
+                raise ValueError('Worker slot is allocated to another cluster; the original allocation is preserved.')
             if record.get('adopted'):
                 continue
             self.network_peer(index, host['spec']['nodeIP'])
@@ -464,7 +464,7 @@ test -z "$(ss -H -ltn 'sport = :22')"
                 node.save(path, request)
                 self.nvke('create', 'nodepool', '-f', str(path))
             elif not path.exists() or json.loads(path.read_text()) != request:
-                raise ValueError('工作池已存在且不属于本次请求，已保留。')
+                raise ValueError('Worker pool exists with a different request; it is preserved.')
             self.clear_installer_taint(host)
             if self.state.get('gpuWorkers') and host.get('status', {}).get('hardware', {}).get('nvidia', {}).get('gpus'):
                 self.ensure_gpu(host)
@@ -479,7 +479,7 @@ test -z "$(ss -H -ltn 'sport = :22')"
         if not selected:
             return
         if selected['metadata'].get('labels', {}).get(gpu.SITE_LABEL) not in (None, self.state['name']):
-            raise ValueError('GPU 节点已标记为其他站点，原标签已保留。')
+            raise ValueError('GPU node belongs to another site; the original label is preserved.')
         if selected['metadata'].get('labels', {}).get(gpu.SITE_LABEL) != self.state['name']:
             self.w('label', 'node', selected['metadata']['name'], gpu.SITE_LABEL + '=' + self.state['name'], 'nvidia.com/gpu.present=true')
         plan = {'site': self.state['name']}
@@ -493,7 +493,7 @@ test -z "$(ss -H -ltn 'sport = :22')"
             current = json.loads(self.w(*namespace, 'get', obj['kind'], obj['metadata']['name'], '--ignore-not-found', '-o', 'json') or 'null')
             if current:
                 if current['metadata'].get('annotations', {}).get('vxnip.nvke.dev/plan') != gpu.identity(plan):
-                    raise ValueError('GPU 资源已由其他安装管理，未覆盖。')
+                    raise ValueError('GPU resources belong to another installation; they were not overwritten.')
             else:
                 self.w('create', '-f', '-', data=json.dumps(obj))
 
@@ -533,13 +533,13 @@ test -z "$(ss -H -ltn 'sport = :22')"
         if Path(program).exists():
             previous = Path(program).read_text()
             if '/scripts/manager-install.py' not in previous or ('--state ' + shlex.quote(str(self.path))) not in previous:
-                raise ValueError('已有另一个管理入口，未覆盖其配置。')
+                raise ValueError('Another manager command exists; its configuration was not overwritten.')
         node.atomic(Path(program), wrapper.encode(), 0o755)
         for name, kubeconfig in [('vxnip-kubectl', self.path / 'workload.kubeconfig'),
                                  ('vxnip-mgmt-kubectl', self.site / 'management.kubeconfig')]:
             target = Path('/usr/local/sbin') / name
             if target.exists() and '# Generated by VXNIP manager installer' not in target.read_text():
-                raise ValueError('已有同名命令，未覆盖：' + name)
+                raise ValueError('An existing command was not overwritten: ' + name)
             content = '#!/bin/sh\n# Generated by VXNIP manager installer\nexec ' + shlex.join(
                 [str(self.bundle / 'bin/kubectl'), '--kubeconfig', str(kubeconfig)]) + ' "$@"\n'
             node.atomic(target, content.encode(), 0o755)
@@ -562,31 +562,31 @@ WantedBy=multi-user.target
 
     def install(self):
         if self.state.get('lifecycle', {}).get('cp') or self.state.get('lifecycle', {}).get('manager'):
-            raise ValueError('此站点已进入删除流程；请用原卸载命令继续，安装器不会重建已删除的集群。')
-        self.phase('dependencies', '准备 A 端依赖', lambda: self.logged(['bash', str(ROOT / 'skills/vxnip-cluster/scripts/prerequisites.sh'), 'manager']), replay_safe=True)
-        self.phase('runtime', '下载并校验管理运行时', self.runtime, replay_safe=True)
-        self.phase('images', '加载已验证镜像', lambda: images.prepare(self.path / 'work/management-bundle', self.bundle, self.state['arch']),
+            raise ValueError('Site teardown has started. Continue the original removal command; the installer will not recreate deleted clusters.')
+        self.phase('dependencies', 'Preparing manager dependencies', lambda: self.logged(['bash', str(ROOT / 'skills/vxnip-cluster/scripts/prerequisites.sh'), 'manager']), replay_safe=True)
+        self.phase('runtime', 'Downloading and verifying the management runtime', self.runtime, replay_safe=True)
+        self.phase('images', 'Loading verified images', lambda: images.prepare(self.path / 'work/management-bundle', self.bundle, self.state['arch']),
                    completed=lambda: self.bundle.exists() and command(['sha256sum', '--quiet', '-c', 'SHA256SUMS'], env=self.env, check=False, cwd=self.bundle).returncode == 0)
-        self.phase('controller', '安装固定版本 Agent 控制器', self.controller, replay_safe=True)
-        self.phase('management', '启动无 SSH 管理端', self.bootstrap_management, completed=self.management_complete)
-        self.phase('cp-runtime', '创建本地业务 CP', self.docker_cp, replay_safe=True)
-        self.phase('cp-agent', '让 CP 主动报到', self.enroll_cp, replay_safe=True)
-        self.phase('cluster', '创建业务集群控制平面', self.create_cluster, replay_safe=True)
-        self.wait('检查业务 CP 当前状态', self.cp_ready)
+        self.phase('controller', 'Installing the pinned Agent controller', self.controller, replay_safe=True)
+        self.phase('management', 'Starting the manager without SSH', self.bootstrap_management, completed=self.management_complete)
+        self.phase('cp-runtime', 'Creating the local workload CP', self.docker_cp, replay_safe=True)
+        self.phase('cp-agent', 'Enrolling the CP Agent', self.enroll_cp, replay_safe=True)
+        self.phase('cluster', 'Creating the workload control plane', self.create_cluster, replay_safe=True)
+        self.wait('Checking workload CP health', self.cp_ready)
         self.service()
         if container_snapshot(list(self.state.get('protectedContainers', {}))) != self.state.get('protectedContainers', {}):
-            raise ValueError('保留容器的身份或运行状态已变化，请保留现场检查。')
+            raise ValueError('Preserved container identity or state changed. Preserve the installation for diagnosis.')
         for i in range(1, self.state['workers'] + 1):
             slot = 'worker-' + str(i)
             if slot not in self.state['slots']:
                 self.issue(slot)
-        print('A 已就绪：管理端和业务 CP 正常。等待工作节点安装并主动报到。', flush=True)
-        print('B/C 安装命令：curl -fsSL https://raw.githubusercontent.com/VXAnvil/cluster-api-provider-vxnip/codex/agent-enrollment/install-node.sh | sudo bash', flush=True)
-        print('管理端地址：https://' + self.state['address'] + ':19443', flush=True)
+        print('✅ A is ready: manager and workload CP are healthy. Install workers to enroll them.', flush=True)
+        print('Worker installation command: curl -fsSL https://raw.githubusercontent.com/VXAnvil/cluster-api-provider-vxnip/codex/agent-enrollment/install-node.sh | sudo bash', flush=True)
+        print('Manager address: https://' + self.state['address'] + ':19443', flush=True)
         for slot, record in self.state['slots'].items():
             if slot != 'control-plane' and record.get('code'):
-                print(slot + ' 邀请码：' + record['code'], flush=True)
-        print('查看状态：sudo vxnip-manager status；重新签发未使用的邀请码：sudo vxnip-manager invite worker-1', flush=True)
+                print(slot + ' invitation: ' + record['code'], flush=True)
+        print('Status: sudo vxnip-manager status; replace an unused invitation: sudo vxnip-manager invite worker-1', flush=True)
 
 
 def initialize(args):
@@ -600,7 +600,7 @@ def initialize(args):
         old = json.loads((path / 'state.json').read_text())
         if (args.address and args.address != old['address']) or (args.cluster and args.cluster != old['cluster']) or \
                 (args.workers is not None and args.workers != old['workers']) or (args.profile and args.profile != old.get('profile', 'standard')):
-            raise ValueError('本次参数与原安装记录不符，未改动原集群。')
+            raise ValueError('Arguments do not match the existing installation; the cluster is unchanged.')
         return path
     route = json.loads(command(['ip', '-j', '-4', 'route', 'get', '1.1.1.1']).stdout)[0]
     address = args.address or route['prefsrc']
@@ -612,7 +612,7 @@ def initialize(args):
     # An installed but unavailable daemon is an error, not an empty host.
     existing = command(['docker', 'ps', '-a', '--format', '{{.Names}}']).stdout.splitlines() if shutil.which('docker') else []
     if set(existing) != set(args.preserve_container):
-        raise ValueError('A 上有未明确保留的容器，未接管或删除现有资源；请先核对 --preserve-container。')
+        raise ValueError('Manager has containers outside the explicit preserve list. Check --preserve-container; existing resources are unchanged.')
     protected = container_snapshot(existing)
     routes = json.loads(command(['ip', '-j', '-4', 'route', 'show', 'table', 'main']).stdout)
     interface = next(i for i in json.loads(command(['ip', '-j', '-4', 'address', 'show']).stdout)
@@ -646,21 +646,21 @@ def main():
     parser.add_argument('--timeout', type=int, default=900, help='Seconds to wait for each Agent cleanup/deletion phase')
     args = parser.parse_args()
     if os.geteuid() != 0:
-        parser.error('请使用 sudo 运行本机管理命令。')
+        parser.error('Run local manager commands with sudo.')
     if not re.fullmatch(r'vxnip-[a-z0-9][a-z0-9-]{0,20}[a-z0-9]', args.name) or \
             (args.workers is not None and not 1 <= args.workers <= 32) or \
             (args.cluster and not re.fullmatch(r'vxnip-[a-z0-9][a-z0-9-]{0,20}[a-z0-9]', args.cluster)):
-        parser.error('站点名称或工作节点数量无效。')
+        parser.error('Invalid site name or worker count.')
     os.umask(0o077)
     path = initialize(args) if args.action == 'install' else args.state or BASE / args.name
     with (path / 'manager.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise ValueError('另一个管理命令正在运行，请稍后重试。') from None
+            raise ValueError('Another manager command is running. Retry shortly.') from None
         manager = Manager(path)
         if manager.state['machineID'] != node.machine_identity():
-            raise ValueError('管理状态属于另一台机器，原状态已保留。')
+            raise ValueError('Manager state belongs to another machine; state is preserved.')
         if args.action == 'install':
             manager.check_recipe()
             manager.install()
@@ -668,11 +668,11 @@ def main():
             print(json.dumps(manager.status(), ensure_ascii=False, indent=2))
         elif args.action == 'invite':
             if manager.state.get('reconcilePaused') or manager.state.get('lifecycle', {}).get('cp'):
-                raise ValueError('站点正在退出或已删除，请先处理原删除流程。')
+                raise ValueError('Site teardown is pending or complete. Resolve the original removal operation first.')
             if args.slot not in ['worker-' + str(i) for i in range(1, manager.state['workers'] + 1)]:
-                raise ValueError('未知工作位。')
+                raise ValueError('Unknown worker slot.')
             manager.issue(args.slot)
-            print('管理端：https://' + manager.state['address'] + ':19443\n邀请码：' + manager.state['slots'][args.slot]['code'])
+            print('Manager: https://' + manager.state['address'] + ':19443\nInvitation: ' + manager.state['slots'][args.slot]['code'])
         elif args.action in ('remove-worker', 'delete-cp', 'delete-manager'):
             removal = module('manager_remove', ROOT / 'scripts/manager-remove.py')
             removal.execute(manager, {'remove-worker': 'worker', 'delete-cp': 'cp', 'delete-manager': 'manager'}[args.action],
@@ -697,6 +697,6 @@ if __name__ == '__main__':
     except (ValueError, RuntimeError) as error:
         print(str(error), file=sys.stderr); sys.exit(1)
     except KeyboardInterrupt:
-        print('安装已中断，进度和日志已保留。', file=sys.stderr); sys.exit(130)
+        print('⚠️ Installation interrupted. Progress and private logs are preserved.', file=sys.stderr); sys.exit(130)
     except Exception as error:
-        print('操作未完成（' + type(error).__name__ + '），请保留管理端安装状态检查私有日志。', file=sys.stderr); sys.exit(1)
+        print('Operation incomplete (' + type(error).__name__ + '). Preserve manager installation state and inspect its private log.', file=sys.stderr); sys.exit(1)

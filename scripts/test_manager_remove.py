@@ -3,6 +3,7 @@
 import base64
 import importlib.util
 import io
+import itertools
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -120,8 +121,8 @@ class RemovalTests(unittest.TestCase):
 
     def test_offline_worker_retains_manager_and_receipts_for_retry(self):
         self.finish_reset = False
-        with patch.object(remove.time, 'sleep'), patch.object(remove.time, 'monotonic', side_effect=[0, 0, 2]):
-            with self.assertRaisesRegex(RuntimeError, '超时'):
+        with patch.object(remove.time, 'sleep'), patch.object(remove.time, 'monotonic', side_effect=itertools.count()):
+            with self.assertRaisesRegex(RuntimeError, 'timed out'):
                 remove.execute(self.m, 'worker', yes=True, timeout=1)
         self.assertTrue(self.m.state['reconcilePaused'])
         self.assertTrue(self.kind_exists)
@@ -139,21 +140,21 @@ class RemovalTests(unittest.TestCase):
     def test_failed_reset_is_actionable_and_keeps_ownership(self):
         snapshot = self.r.capture('host-worker'); self.reset('worker')
         self.tasks['worker']['data']['phase'] = encoded('Failed')
-        with self.assertRaisesRegex(RuntimeError, '本机清理失败'):
+        with self.assertRaisesRegex(RuntimeError, 'Local cleanup failed'):
             self.r.released(snapshot)
 
     def test_changed_host_or_new_claim_does_not_pass_old_receipt(self):
         snapshot = self.r.capture('host-worker')
         self.hosts['host-worker']['status']['claim']['uid'] = 'new-allocation'
-        with self.assertRaisesRegex(ValueError, '新分配'):
+        with self.assertRaisesRegex(ValueError, 'new allocation'):
             self.r.released(snapshot)
         self.hosts['host-worker']['metadata']['uid'] = 'replaced-host'
-        with self.assertRaisesRegex(ValueError, '身份发生变化'):
+        with self.assertRaisesRegex(ValueError, 'identity changed'):
             self.r.released(snapshot)
 
     def test_foreign_pool_target_is_not_deleted(self):
         self.pool['infra']['machineTemplate']['spec']['template']['spec']['hostRef'] = 'foreign'
-        with self.assertRaisesRegex(ValueError, '其他机器'):
+        with self.assertRaisesRegex(ValueError, 'another machine'):
             self.r.worker('worker-1')
         self.assertNotIn(('delete-worker',), self.events)
 
@@ -167,8 +168,8 @@ class RemovalTests(unittest.TestCase):
 
     def test_cp_interruption_never_deletes_container_before_worker_release(self):
         self.cp_resources(); self.finish_reset = False
-        with patch.object(remove.time, 'sleep'), patch.object(remove.time, 'monotonic', side_effect=[0, 0, 2]):
-            with self.assertRaisesRegex(RuntimeError, '超时'):
+        with patch.object(remove.time, 'sleep'), patch.object(remove.time, 'monotonic', side_effect=itertools.count()):
+            with self.assertRaisesRegex(RuntimeError, 'timed out'):
                 self.r.cp()
         self.assertFalse(any(e[:2] == ('docker', 'rm') for e in self.events))
 
@@ -180,7 +181,7 @@ class RemovalTests(unittest.TestCase):
                 value['id'] = 'replacement'
             return value
         self.r.docker.side_effect = docker
-        with self.assertRaisesRegex(ValueError, '资源身份变化'):
+        with self.assertRaisesRegex(ValueError, 'resource identity changed'):
             self.r.cp()
         self.assertFalse(any(e[:2] == ('docker', 'rm') for e in self.events))
 
@@ -213,7 +214,7 @@ class RemovalTests(unittest.TestCase):
     def test_other_business_cluster_blocks_manager_teardown(self):
         self.r.clusters = Mock(return_value=[{'name': 'other-cluster'}])
         self.r.management_container = Mock(return_value='kind-id')
-        with self.assertRaisesRegex(ValueError, '其他业务集群'):
+        with self.assertRaisesRegex(ValueError, 'other workload clusters'):
             self.r.manager()
         self.assertNotIn(('delete-cp',), self.events)
 
@@ -239,7 +240,7 @@ class RemovalTests(unittest.TestCase):
     def test_foreign_docker_owner_is_never_removed(self):
         self.command.side_effect = [SimpleNamespace(stdout='vxnip-w-test-control-plane\n'),
             SimpleNamespace(stdout=json.dumps([{'Name': 'vxnip-w-test-control-plane', 'Config': {'Labels': {remove.install.OWNER: 'foreign'}}}]))]
-        with self.assertRaisesRegex(ValueError, '不属于此安装'):
+        with self.assertRaisesRegex(ValueError, 'does not belong to this installation'):
             self.r.docker('container', 'vxnip-w-test-control-plane')
 
     def test_dry_run_and_rejected_confirmation_do_not_pause_or_delete(self):
@@ -250,10 +251,10 @@ class RemovalTests(unittest.TestCase):
         self.m.save.assert_not_called(); self.command.assert_not_called()
 
     def test_cross_host_state_and_unknown_slot_are_rejected(self):
-        with self.assertRaisesRegex(ValueError, '未知工作位'):
+        with self.assertRaisesRegex(ValueError, 'Unknown worker slot'):
             remove.execute(self.m, 'worker', 'worker-2', yes=True)
         self.m.state['machineID'] = 'another-machine'
-        with self.assertRaisesRegex(ValueError, '另一台机器'):
+        with self.assertRaisesRegex(ValueError, 'another machine'):
             remove.execute(self.m, 'worker', yes=True)
         self.command.assert_not_called()
 

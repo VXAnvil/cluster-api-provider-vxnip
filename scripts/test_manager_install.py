@@ -61,7 +61,7 @@ class ManagerTests(unittest.TestCase):
     def test_install_cannot_recreate_a_deleted_site(self):
         value = self.fixture(); value.state['lifecycle'] = {'cp': {'phase': 'complete'}}
         value.phase = Mock()
-        with self.assertRaisesRegex(ValueError, '删除流程'):
+        with self.assertRaisesRegex(ValueError, 'teardown'):
             value.install()
         value.phase.assert_not_called()
 
@@ -80,7 +80,7 @@ class ManagerTests(unittest.TestCase):
     def test_existing_foreign_claim_is_retained(self):
         value = self.fixture(); value.state['slots']['worker-1'] = {'host': 'host-a'}
         value.verified_host = Mock(return_value={'spec': {'nodeIP': '192.168.50.11'}, 'status': {'claim': {'name': 'other-cluster-worker'}}})
-        with self.assertRaisesRegex(ValueError, '其他集群'):
+        with self.assertRaisesRegex(ValueError, 'another cluster'):
             value.reconcile()
         value.network_peer.assert_not_called()
 
@@ -93,7 +93,7 @@ class ManagerTests(unittest.TestCase):
 
     def test_unknown_started_mutation_is_not_replayed(self):
         value = self.fixture(); value.state['steps']['management'] = 'started'; action = Mock()
-        with self.assertRaisesRegex(RuntimeError, '中断'):
+        with self.assertRaisesRegex(RuntimeError, 'interrupted'):
             value.phase('management', '启动管理端', action, completed=lambda: False)
         action.assert_not_called()
 
@@ -117,7 +117,7 @@ class ManagerTests(unittest.TestCase):
     def test_new_recipe_does_not_replace_an_interrupted_installation(self):
         value = self.fixture(); value.state.update(recipeHash='old-recipe')
         value.state['steps']['management'] = 'started'
-        with self.assertRaisesRegex(ValueError, '原版本'):
+        with self.assertRaisesRegex(ValueError, 'original installer version'):
             value.check_recipe()
         self.assertEqual(value.state['recipeHash'], 'old-recipe')
 
