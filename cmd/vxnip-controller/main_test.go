@@ -93,7 +93,8 @@ printf '%s\n' '{"machine_id_hash":"` + id + `","os":"Ubuntu","logical_cpus":4}'
 	start := func() func() {
 		t.Helper()
 		process := exec.CommandContext(ctx, binary, "-test.run=^TestControllerProcess$")
-		process.Env = append(os.Environ(), "VXNIP_TEST_PROCESS=1", "KUBECONFIG="+kubeconfig, "VXNIP_ENABLE_NVKE_INFRA=1")
+		// This fixture exercises the historical SSH transport explicitly.
+		process.Env = append(os.Environ(), "VXNIP_TEST_PROCESS=1", "KUBECONFIG="+kubeconfig, "VXNIP_ENABLE_NVKE_INFRA=1", "VXNIP_ENABLE_LEGACY_SSH=1")
 		process.Stdout, process.Stderr = os.Stdout, os.Stderr
 		check(t, process.Start())
 		done := make(chan struct{})
