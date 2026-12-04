@@ -150,6 +150,17 @@ class GPUTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'identities changed'):
             self.value.prepare_driver()
 
+    def test_prepared_runtime_checks_binaries_after_restoring_toolkit(self):
+        self.value.prepared = True
+        self.value.pci = Mock(return_value=['0000:01:00.0'])
+        self.value.driver = Mock(return_value=HEALTHY)
+        calls = []
+        self.value.validate_prepared_runtime = Mock(side_effect=lambda **kw: calls.append(('validate', kw)))
+        self.value.prepare_driver = Mock(side_effect=lambda: self.value.save(driver=HEALTHY))
+        self.value.prepare_toolkit = Mock(side_effect=lambda: calls.append(('toolkit', {})))
+        self.assertTrue(self.value.prepare())
+        self.assertEqual(calls, [('validate', {'check_binaries': False}), ('toolkit', {}), ('validate', {})])
+
     def test_standalone_contains_gpu_code_and_durable_resume_source(self):
         builder = module('build-node-install-script')
         self.assertIn('_VXNIP_GPU_SOURCE = ', builder.content())

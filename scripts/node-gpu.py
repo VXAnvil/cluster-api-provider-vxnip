@@ -229,7 +229,7 @@ exec /usr/bin/nvidia-container-runtime "$@"
                 raise RuntimeError('The isolated GPU container runtime is not Ready; inspect the private log.')
             self.save(runtimePhase='ready')
 
-    def validate_prepared_runtime(self):
+    def validate_prepared_runtime(self, check_binaries=True):
         def protected(path):
             for parent in [path, *path.parents]:
                 st = parent.lstat()
@@ -250,6 +250,8 @@ exec /usr/bin/nvidia-container-runtime "$@"
         matches = re.findall(r'BinaryName\s*=\s*[\x27\x22](/usr/bin/nvidia-container-runtime|/usr/local/libexec/vxnip-nvidia-runtime)[\x27\x22]', text)
         if not matches:
             raise RuntimeError('Existing NVIDIA runtime binary cannot be verified.')
+        if not check_binaries:
+            return
         for binary in matches:
             protected(Path(binary))
             if not os.access(binary, os.X_OK):
@@ -311,13 +313,17 @@ exec /usr/bin/nvidia-container-runtime "$@"
                 raise RuntimeError('GPU mode is required, but no NVIDIA display/compute device was detected.')
             self.save(enabled=False); self.say('No NVIDIA GPU detected; continuing as a CPU Worker.'); return False
         if self.prepared:
-            self.validate_prepared_runtime()
+            # Check ownership and configuration before package changes, but
+            # allow auto-installation to restore a missing Toolkit binary.
+            self.validate_prepared_runtime(check_binaries=False)
         self.save(enabled=True)
         self.prepare_driver()
         before = self.state['driver']
         if detected and len(detected) != len(before['uuids']):
             raise RuntimeError('Not all detected NVIDIA PCI devices are usable by the driver.')
         self.prepare_toolkit()
+        if self.prepared:
+            self.validate_prepared_runtime()
         if self.driver() != before:
             raise RuntimeError('GPU driver or device identity changed during Toolkit preparation; inspect the private log.')
         self.say('✅ GPU dependencies are ready; driver and Toolkit verified.')
