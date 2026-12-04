@@ -94,6 +94,8 @@ func (r *MachineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return r.setStatus(ctx, &machine, "Pending", "HostMissing")
 	case !host.DeletionTimestamp.IsZero():
 		return r.setStatus(ctx, &machine, "Pending", "HostDeleting")
+	case host.Annotations[api.AgentRetiredAnnotation] == "true":
+		return r.setStatus(ctx, &machine, "Pending", "HostRetired")
 	case host.Status.Claim != nil:
 		return r.setStatus(ctx, &machine, "Pending", "HostClaimed")
 	case !controllerutil.ContainsFinalizer(&host, hostFinalizer),

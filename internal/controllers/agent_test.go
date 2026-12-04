@@ -60,3 +60,25 @@ func TestPendingAgentResetKeepsFinalizerUntilReceipt(t *testing.T) {
 		t.Fatalf("pending Agent receipt released ownership: %+v", machine.Status)
 	}
 }
+
+func TestRetiredAgentCannotAcquireEvenAnUnbootstrappedReservation(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	must(t, api.SchemeBuilder.AddToScheme(scheme))
+	observed := metav1.Now()
+	host := &api.VXNIPHost{ObjectMeta: metav1.ObjectMeta{Name: "retired", Finalizers: []string{hostFinalizer},
+		Annotations: map[string]string{api.AgentRetiredAnnotation: "true"}},
+		Spec:   api.VXNIPHostSpec{MachineID: strings.Repeat("a", 64), ConnectionMode: "Agent"},
+		Status: api.VXNIPHostStatus{ObservedAt: &observed, DiscoveryReady: true}}
+	machine := &api.VXNIPMachine{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: "default", UID: "new-allocation"},
+		Spec: api.VXNIPMachineSpec{HostRef: host.Name}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(host, machine).WithObjects(host, machine).Build()
+	r := MachineReconciler{Client: c}
+	_, err := r.Reconcile(ctx, request(machine))
+	must(t, err)
+	must(t, c.Get(ctx, client.ObjectKeyFromObject(host), host))
+	must(t, c.Get(ctx, client.ObjectKeyFromObject(machine), machine))
+	if host.Status.Claim != nil || machine.Status.Reason != "HostRetired" {
+		t.Fatalf("retired Agent acquired a reservation: %+v", machine.Status)
+	}
+}

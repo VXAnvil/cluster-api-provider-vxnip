@@ -83,6 +83,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/agent/bootstrap", s.bootstrap)
 	mux.HandleFunc("GET /v1/agent/installer-bundle", s.installerBundle)
 	mux.HandleFunc("GET /v1/agent/status", s.nodeStatus)
+	mux.HandleFunc("POST /v1/agent/retire", s.retire)
 	return mux
 }
 
@@ -99,9 +100,10 @@ func (s *Server) nodeStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "node registration unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	ready := host.DeletionTimestamp.IsZero() && host.Spec.ConnectionMode == "Agent" && host.Status.DiscoveryReady &&
+	ready := host.DeletionTimestamp.IsZero() && host.Spec.ConnectionMode == "Agent" && host.Annotations[api.AgentRetiredAnnotation] != "true" && host.Status.DiscoveryReady &&
 		host.Status.ObservedAt != nil && time.Since(host.Status.ObservedAt.Time) <= 2*time.Minute
-	respond(w, map[string]any{"host": host.Name, "verified": ready, "observedAt": host.Status.ObservedAt})
+	respond(w, map[string]any{"host": host.Name, "verified": ready, "observedAt": host.Status.ObservedAt,
+		"allocated": host.Status.Claim != nil, "bootstrapAllowed": host.Spec.AllowBootstrap})
 }
 
 func decode(w http.ResponseWriter, r *http.Request) (report, error) {
@@ -199,7 +201,7 @@ func (s *Server) publish(ctx context.Context, body report, enroll bool) error {
 		} else if err != nil {
 			return err
 		}
-		if !host.DeletionTimestamp.IsZero() || host.Spec.MachineID != body.Hardware.ID {
+		if !host.DeletionTimestamp.IsZero() || host.Spec.MachineID != body.Hardware.ID || host.Annotations[api.AgentRetiredAnnotation] == "true" {
 			return fmt.Errorf("host unavailable")
 		}
 		if host.Spec.ConnectionMode != "Agent" && !enroll {

@@ -48,6 +48,16 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		}
 	}
 	if host.Spec.ConnectionMode == "Agent" {
+		if host.Annotations[api.AgentRetiredAnnotation] == "true" {
+			host.Status.DiscoveryReady = false
+			host.Status.DiscoveryReason = "AgentRetired"
+			host.Status.DiscoveryMessage = "The node owner retired this Agent connection."
+			meta.SetStatusCondition(&host.Status.Conditions, metav1.Condition{
+				Type: "DiscoveryReady", Status: metav1.ConditionFalse, Reason: "AgentRetired",
+				Message: host.Status.DiscoveryMessage, ObservedGeneration: host.Generation,
+			})
+			return ctrl.Result{}, r.Status().Update(ctx, &host)
+		}
 		// Only the authenticated outbound heartbeat may publish inventory. Never
 		// fall back to SSH when the agent is offline.
 		if host.Status.ObservedAt == nil || time.Since(host.Status.ObservedAt.Time) > 2*probeInterval {
