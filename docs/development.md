@@ -26,7 +26,7 @@ Use a development Kubernetes cluster and set `KUBECONFIG` to its kubeconfig befo
 
 ```sh
 kubectl apply -f config/crd
-go run ./cmd/vxnip-controller
+VXNIP_ENABLE_LEGACY_SSH=1 go run ./cmd/vxnip-controller
 ```
 
 In a second terminal with the same `KUBECONFIG`, use the CLI and `jq` to get the machine identity. Replace `ubuntu@worker.local` with your Ubuntu test host.
@@ -182,7 +182,7 @@ kubectl apply -f config/crd
 kubectl apply -f config/crd/nvke
 kubectl apply -f config/rbac/capi.yaml
 kubectl apply -f config/rbac/nvke.yaml
-VXNIP_ENABLE_NVKE_INFRA=1 go run ./cmd/vxnip-controller
+VXNIP_ENABLE_NVKE_INFRA=1 VXNIP_ENABLE_LEGACY_SSH=1 go run ./cmd/vxnip-controller
 ```
 
 The stock CAPI installation can manage resources in the standard infrastructure API group. The RBAC in `config/rbac/nvke.yaml` grants the NVKE service account access to the three VXNIP infrastructure kinds in the NVKE workload namespace and read access to their CRD definitions. Adjust both namespaces and the service account to match your test deployment.
