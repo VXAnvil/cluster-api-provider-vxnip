@@ -580,11 +580,13 @@ class Installer:
         unit = Path('/etc/systemd/system/vxnip-node-install-resume.service')
         import shlex
         command = shlex.join(['/usr/bin/python3', str(target), '--state-dir', str(STATE)])
+        runtime = ('Requires=vxnip-nvke-containerd.service\nAfter=vxnip-nvke-containerd.service\n'
+                   if self.state.get('reusePrepared') else '')
         content = '''[Unit]
 Description=Resume VXNIP node installation after GPU driver reboot
 Wants=network-online.target
 After=network-online.target
-[Service]
+RequiresMountsFor=''' + shlex.quote(str(STATE)) + '\n' + runtime + '''[Service]
 Type=oneshot
 UMask=0077
 Environment=LC_ALL=C

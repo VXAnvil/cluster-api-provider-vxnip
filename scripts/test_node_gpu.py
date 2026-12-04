@@ -262,11 +262,26 @@ class GPUTests(unittest.TestCase):
             value.enable_resume()
         unit = written[Path('/etc/systemd/system/vxnip-node-install-resume.service')].decode()
         self.assertIn('SuccessExitStatus=75', unit)
+        self.assertNotIn('Requires=vxnip-nvke-containerd.service', unit)
         self.assertNotIn('--invite', unit)
         self.assertNotIn('--now', str(value.run_command.call_args_list))
         source = written[self.root / 'resume-installer.py'].decode()
         compile(source, 'resume-installer.py', 'exec')
         self.assertIn('_VXNIP_GPU_SOURCE', source)
+
+    def test_prepared_runtime_is_started_before_post_reboot_verification(self):
+        value=object.__new__(node.Installer)
+        value.state={'steps':{'gpu':'waiting-reboot'},'reusePrepared':True}
+        value.journal=self.root/'journal.json';value.run_command=Mock()
+        written={}
+        with patch.object(node,'STATE',self.root), \
+             patch.object(node,'atomic',side_effect=lambda p,data,*args:written.update({p:data})),patch.object(node,'say'):
+            value.enable_resume()
+        unit=written[Path('/etc/systemd/system/vxnip-node-install-resume.service')].decode()
+        self.assertIn('Requires=vxnip-nvke-containerd.service\n',unit)
+        self.assertIn('After=vxnip-nvke-containerd.service\n',unit)
+        self.assertIn('RequiresMountsFor=',unit)
+        self.assertNotIn('--now',str(value.run_command.call_args_list))
 
     def test_lost_enrollment_reply_disables_boot_resume_after_heartbeat(self):
         config = self.root / 'config.json'
