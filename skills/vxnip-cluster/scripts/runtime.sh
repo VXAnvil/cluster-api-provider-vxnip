@@ -14,7 +14,7 @@ WORKER_IPS=''
 # shellcheck source=/dev/null
 source "$root/settings.env"
 ROOT=$root
-export CLUSTER WORKER_IP
+export CLUSTER WORKER_IP VXNIP_CONTROL_PLANE_MEMORY_GIB
 work=$ROOT/work
 bundle=$work/management-bundle
 if [[ $ARTIFACT_MODE == release ]]; then bundle=$work/management-runtime; fi
@@ -56,7 +56,11 @@ build)
     bash "$ROOT/runtime/public-inputs.sh" "$work"
     ;;
 management)
-    bash "$provider/scripts/init-nvke-management.sh" "$bundle" "$site_state" "$MANAGER_IP" "$LAN_CIDR" "$SITE"
+    initializer=$provider/scripts/init-nvke-management.sh
+    if [[ -n $VXNIP_CONTROL_PLANE_MEMORY_GIB ]]; then
+        initializer=$ROOT/runtime/init-nvke-management.sh
+    fi
+    bash "$initializer" "$bundle" "$site_state" "$MANAGER_IP" "$LAN_CIDR" "$SITE"
     ;;
 control-plane)
     # This is an explicit part of the reviewed plan on a dedicated management host.
@@ -73,9 +77,18 @@ control-plane)
         [[ $mtu =~ ^[0-9]+$ && $mtu -ge 576 ]]
         (( mtu >= min_mtu )) || min_mtu=$mtu
     done
+    installer=$provider/scripts/install-nvke-docker-gpu.sh
+    if [[ -z $WORKER_IPS ]]; then
+        # Use the skill's reviewed installer with the verified bundle's helper and image.
+        installer=$ROOT/runtime/install-nvke-docker-gpu.sh
+        export VXNIP_PROVIDER_ROOT=$provider
+        # Reserve the overlay allowance against the common 1280-byte tailnet MTU.
+        min_mtu=$(python3 "$provider/scripts/vxnip-network.py" --peer 1.1.1.1 --mtu-only)
+        (( min_mtu <= 1180 )) || min_mtu=1180
+    fi
     export OVN_MTU=$min_mtu
-    bash "$provider/scripts/install-nvke-docker-gpu.sh" check-control-plane "$layout" "$tenant"
-    bash "$provider/scripts/install-nvke-docker-gpu.sh" control-plane "$layout" "$tenant"
+    bash "$installer" check-control-plane "$layout" "$tenant"
+    bash "$installer" control-plane "$layout" "$tenant"
     # The existing installer scopes firewall rules to a single worker. Give each
     # additional peer its own immutable recovery unit instead of assuming LAN access.
     read -r -a peers <<<"$WORKER_IPS"

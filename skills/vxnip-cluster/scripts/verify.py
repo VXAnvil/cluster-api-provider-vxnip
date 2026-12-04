@@ -128,9 +128,11 @@ def main(settings):
     hostport_result = hostport_check.verify(settings, evidence)
     import gpu
     gpu_result = gpu.verify_gpu(settings, evidence)
+    pair_checks = True if len(evidence) > 1 else None
     result = {'ready': True, 'checked_at': int(time.time()), 'site': plan['site'],
-              'workload_cluster': plan['workload_cluster'], 'nodes': evidence,
-              'api': api, 'network': {'pod_http_bidirectional': True, 'service_dns_http': True, 'all_node_pairs': True},
+              'workload_cluster': plan['workload_cluster'], 'worker_count': len(plan['workers']), 'nodes': evidence,
+              'api': api, 'network': {'pod_http_bidirectional': pair_checks, 'service_dns_http': pair_checks,
+                                           'all_node_pairs': pair_checks},
               'egress': egress_result, 'hostport': hostport_result,
               'gpu': gpu_result, 'client': json.loads((root / 'client.json').read_text()),
               'workload_kubeconfig': str(workload),

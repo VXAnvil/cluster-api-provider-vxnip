@@ -9,7 +9,7 @@ The caller needs Python 3.10+ and OpenSSH on macOS/Linux. Runtime paths below ar
 
 ## Default: several machines on the home LAN
 
-For a new cluster, machine connections are enough. Select one dedicated manager and any number of unallocated workers within their resource limits; architectures and VM/bare-metal type are discovered:
+For a new cluster, machine connections are enough. Select one dedicated manager and supply the SSH targets for any unallocated workers. The optional `worker_count` must be a non-negative integer matching the length of `workers`. Omitting it with a non-empty target list infers the count. Architectures and VM/bare-metal type are discovered:
 
 ```json
 {
@@ -21,6 +21,21 @@ For a new cluster, machine connections are enough. Select one dedicated manager 
   ]
 }
 ```
+
+For a fresh control-plane-only deployment, use:
+
+```json
+{
+  "mode": "create",
+  "network_mode": "tailscale",
+  "manager": {"ssh": "lab-manager"},
+  "worker_count": 0
+}
+```
+
+This also works with `network_mode: lan`. The manager keeps its usual preflight requirements. Zero workers defers peer firewall rules, Tailscale route advertisements and enrollment. The control plane uses an initial OVN MTU of at most 1180 bytes. Validate the MTU and API/SPIRE routes against the actual peers before later enrollment. Verification checks the control-plane binding, local workload API, Pod egress and HostPort. Cross-node checks are reported as null. Adding workers later requires a separate enrollment workflow.
+
+For an experimental Ubuntu 26.04 AMD64 desktop manager, add `"experimental_desktop": true` to this zero-worker configuration. This profile requires release mode, 6 CPUs, 14 GiB total and 11 GiB available RAM, and 40 GiB free disk. Docker caps the Kind management container and the tenant control-plane container at 5 GiB each, with no additional container swap. A bare-metal manager may have cloud-init disabled by its marker file if there are no cloud-init errors or attached seed media. Active swap still blocks creation. This profile has offline preflight coverage only. Verify the deployment on the target before relying on it.
 
 Omitted `mode`, `network_mode` and `artifact_mode` mean `create`, `lan` and `release`. LAN setup does not require the Tailscale binary, account, authentication, subnet advertisements or tailnet route approval. Existing Tailscale preferences, if present, are left alone. This is online installation: the runtime downloads and required package repositories still need outbound access.
 

@@ -116,9 +116,11 @@ def probe(target, require_root=True):
     return value
 
 
-def node_info(config, facts, role, mode='create', network_mode='lan', artifact_mode='source'):
-    if facts['os'] != 'ubuntu' or facts['version'] != '24.04' or facts['arch'] not in ('amd64', 'arm64'):
-        raise ValueError(role + ': requires Ubuntu 24.04 AMD64/ARM64')
+def node_info(config, facts, role, mode='create', network_mode='lan', artifact_mode='source',
+              experimental_desktop=False):
+    os_version, architectures = ('26.04', ('amd64',)) if experimental_desktop else ('24.04', ('amd64', 'arm64'))
+    if facts['os'] != 'ubuntu' or facts['version'] != os_version or facts['arch'] not in architectures:
+        raise ValueError(f"{role}: requires Ubuntu {os_version} {'/'.join(architectures).upper()}")
     kind = 'vm' if facts['virtualization'] else 'baremetal'
     if config.get('kind', kind) != kind or facts.get('container'):
         raise ValueError(role + ': observed machine type differs or is a container')
@@ -136,11 +138,17 @@ def node_info(config, facts, role, mode='create', network_mode='lan', artifact_m
     if mode == 'create' and (facts['allocated'] is not False or facts['swap'] and 'disable_swap' not in preparation or facts.get('existing_cni', False) is not False):
         raise ValueError(role + ': existing allocation, CNI or swap; no automatic reset/swap removal')
     min_cpu, min_memory, min_disk = (6, 16, 40 if artifact_mode == 'release' else 100) if role == 'manager' else (2, 4, 20)
-    if mode == 'create' and (facts['cpus'] < min_cpu or facts['memory'] < min_memory * 2**30 * 0.95
+    memory_tolerance = 0.95
+    if experimental_desktop:
+        min_memory, memory_tolerance = 14, 1
+    if mode == 'create' and (facts['cpus'] < min_cpu or facts['memory'] < min_memory * 2**30 * memory_tolerance
             or facts['free_disk'] < min_disk * 2**30):
         raise ValueError(f'{role}: needs {min_cpu} CPUs, {min_memory} GiB RAM and {min_disk} GiB free disk')
     cloud = facts.get('cloud_init', {})
-    if mode == 'create' and (cloud.get('status') != 'done' and 'cloud_init' not in preparation or cloud.get('errors') or any(
+    cloud_ready = cloud.get('status') == 'done' or 'cloud_init' in preparation
+    if experimental_desktop and kind == 'baremetal':
+        cloud_ready |= cloud.get('status') == 'disabled' and cloud.get('boot_status_code') == 'disabled-by-marker-file'
+    if mode == 'create' and (not cloud_ready or cloud.get('errors') or any(
             key != 'DEPRECATED' for key in cloud.get('recoverable_errors', {}))):
         raise ValueError(role + ': cloud-init must complete without non-deprecation errors')
     if mode == 'create' and facts.get('unknown'):
@@ -157,8 +165,9 @@ def node_info(config, facts, role, mode='create', network_mode='lan', artifact_m
             raise ValueError(role + ': existing containers require an exact preserve_containers allowlist; never stop/remove them implicitly')
     elif mode == 'create' and allowed:
         raise ValueError('Preserved manager containers were not found')
-    if mode == 'create' and role == 'manager' and facts.get('available_memory', facts['memory']) < 12 * 2**30:
-        raise ValueError('manager: at least 12 GiB available RAM required for the management stack')
+    available_memory = 11 if experimental_desktop else 12
+    if mode == 'create' and role == 'manager' and facts.get('available_memory', facts['memory']) < available_memory * 2**30:
+        raise ValueError(f'manager: at least {available_memory} GiB available RAM required for the management stack')
     if mode == 'create' and role == 'manager' and not facts['kernel_config']:
         raise ValueError('manager: matching /boot kernel config is required')
     if mode == 'create' and role == 'manager' and facts.get('seed_media'):
@@ -229,9 +238,19 @@ def select_networks(nodes, requested):
     return result
 
 
+def runtime_files():
+    files = {p.name: p for p in HERE.iterdir() if p.suffix in ('.py', '.sh')}
+    # A source checkout and the portable archive ship the same installer helpers.
+    for name in ('install-nvke-docker-gpu.sh', 'configure-vxnip-manager-network.sh',
+                 'init-nvke-management.sh', 'recover-nvke-identity.py'):
+        if name not in files:
+            files[name] = HERE.parents[2] / 'scripts' / name
+    return files
+
+
 def runtime_hashes():
-    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in sorted(HERE.iterdir()) if p.suffix in ('.py', '.sh')}
+    return {name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for name, path in sorted(runtime_files().items())}
 
 
 def workload_name(site):
@@ -240,7 +259,7 @@ def workload_name(site):
 
 
 def make_plan(config, get_facts=None):
-    if set(config) - {'site', 'manager', 'workers', 'networks', 'mode', 'network_mode', 'existing', 'artifact_mode', 'egress'}:
+    if set(config) - {'site', 'manager', 'workers', 'networks', 'mode', 'network_mode', 'existing', 'artifact_mode', 'egress', 'worker_count', 'experimental_desktop'}:
         raise ValueError('Unknown connection configuration fields')
     egress_targets = egress_probe.targets(config.get('egress'))
     mode, network_mode = config.get('mode', 'create'), config.get('network_mode', 'lan')
@@ -257,12 +276,24 @@ def make_plan(config, get_facts=None):
     if not re.fullmatch(r'vxnip-[a-z0-9](?:[a-z0-9-]{0,18}[a-z0-9])?', site):
         raise ValueError('Pinned runtimes require a short vxnip-* site name')
     workers = config.get('workers', [])
-    if not isinstance(workers, list) or not workers:
-        raise ValueError('At least one worker is required')
+    if not isinstance(workers, list):
+        raise ValueError('workers must be a list of SSH targets')
+    worker_count = config.get('worker_count', len(workers))
+    if type(worker_count) is not int or worker_count < 0:
+        raise ValueError('worker_count must be a non-negative integer')
+    if worker_count != len(workers):
+        raise ValueError('worker_count must match the number of worker SSH targets')
+    if not workers and (mode != 'create' or 'worker_count' not in config):
+        raise ValueError('At least one worker is required unless create explicitly sets worker_count to 0')
+    experimental_desktop = config.get('experimental_desktop', False)
+    if type(experimental_desktop) is not bool or (experimental_desktop and
+            (mode != 'create' or artifact_mode != 'release' or worker_count != 0)):
+        raise ValueError('experimental_desktop must be a boolean and requires a zero-worker create plan in release mode')
     discovered, blockers = [], []
     for role, target in [('manager', config['manager']), *[('worker', w) for w in workers]]:
         try:
-            discovered.append(node_info(target, get_facts(connection(target)), role, mode, network_mode, artifact_mode))
+            discovered.append(node_info(target, get_facts(connection(target)), role, mode, network_mode, artifact_mode,
+                                        experimental_desktop=experimental_desktop))
         except (ValueError, RuntimeError) as error:
             blockers.append(target['ssh'] + ': ' + str(error))
     if blockers:
@@ -318,16 +349,24 @@ def make_plan(config, get_facts=None):
             for i, node in enumerate(workers):
                 arch = node['facts']['arch']
                 artifacts.setdefault(arch, {'delivery': 'direct-download', 'asset': catalog['assets']['node-' + arch]})
-            changes = ['Download and verify the pinned prebuilt manager/node runtimes; never fall back to a source build',
+            runtime_roles = 'manager and node' if workers else 'manager'
+            changes = [f'Download and verify the pinned prebuilt {runtime_roles} runtimes; never fall back to a source build',
                        'Install runtime prerequisites; no Go/compiler/image build on user machines']
-        changes += ['Create new management and workload control plane; do not adopt existing allocations',
-                    'Prepare VM or isolated bare-metal runtime and append a scoped Provider SSH key',
-                    'Register/allocate only the planned hosts and verify network/identity',
-                    'In LAN mode, retain the planned API /32 route across NVKE network reconfiguration',
-                    'Preserve existing worker Docker containers, shared runtime, driver and network interfaces']
-        if network_mode == 'tailscale':
-            changes += ['Merge API/SPIRE route advertisements without SNAT; accept routes on workers',
-                        'Require externally approved tailnet routes/grants; derive OVN MTU from all peer routes']
+        changes.append('Create new management and workload control plane; do not adopt existing allocations')
+        if workers:
+            changes += ['Prepare VM or isolated bare-metal runtime and append a scoped Provider SSH key',
+                        'Register/allocate only the planned hosts and verify network/identity',
+                        'Preserve existing worker Docker containers, shared runtime, driver and network interfaces']
+            if network_mode == 'tailscale':
+                changes += ['Merge API/SPIRE route advertisements without SNAT; accept routes on workers',
+                            'Require externally approved tailnet routes/grants; derive OVN MTU from all peer routes']
+            else:
+                changes.append('Retain the planned API /32 route across NVKE network reconfiguration')
+        else:
+            changes.append('Stage the control plane with zero workers and defer worker routes, Tailscale advertisements and enrollment')
+        if experimental_desktop:
+            changes += ['Use the experimental Ubuntu 26.04 AMD64 manager profile (14 GiB total, 11 GiB available RAM)',
+                        'Limit each control-plane container to 5 GiB RAM without additional container swap']
         for node in workers:
             if node['preparation']:
                 changes.append(node['ssh'] + ': explicitly prepare ' + ', '.join(node['preparation']) + '; preserve files and shared services')
@@ -338,13 +377,13 @@ def make_plan(config, get_facts=None):
         if any(w['kind'] == 'baremetal' for w in workers):
             changes.append('Persist scoped local-gateway Pod forwarding through the actual host uplink; preserve Docker policy and OVN SNAT')
         changes.append('Verify external DNS, numeric TCP and certificate-validated HTTPS from every workload node')
-        changes.append('Export private site-bound nvkectl/workload-kubectl clients; name pools worker-1, worker-2, ... independently of hardware')
+        changes.append('Export private site-bound nvkectl/workload-kubectl clients')
     return {'version': 4, 'created': int(time.time()), 'site': site, 'release': RELEASE,
             'workload_cluster': workload_name(site) if mode == 'create' else existing['cluster'],
-            'manager': manager, 'workers': workers, 'networks': networks,
+            'manager': manager, 'worker_count': worker_count, 'workers': workers, 'networks': networks,
             'runtime': runtime_hashes(), 'execution': 'observe-existing' if mode == 'existing' else 'mixed-docker-control-plane',
             'mode': mode, 'network_mode': network_mode, 'artifact_mode': artifact_mode, 'egress': egress_targets,
-            'manager_asset': manager_asset, 'artifacts': artifacts, 'existing': existing, 'changes': changes}
+            'experimental_desktop': experimental_desktop, 'manager_asset': manager_asset, 'artifacts': artifacts, 'existing': existing, 'changes': changes}
 
 
 def checked_plan(path, expected=None):
@@ -387,8 +426,9 @@ def upload_runtime(node, plan):
     initialize(target, root, digest(plan))
     with tempfile.TemporaryFile() as archive:
         with tarfile.open(fileobj=archive, mode='w') as tar:
+            files = runtime_files()
             for name in plan['runtime']:
-                tar.add(HERE / name, arcname=name, recursive=False)
+                tar.add(files[name], arcname=name, recursive=False)
         archive.seek(0)
         remote(target, 'sudo -n tar -xf - -C ' + shlex.quote(root + '/runtime'), archive.read())
     settings = {'plan': plan, 'node': node, 'root': root}
@@ -501,7 +541,9 @@ def apply(plan, state):
         fresh_nodes = []
         for node, current in zip([plan['manager'], *plan['workers']], current_nodes):
             fresh_nodes.append(node_info(node, current, 'manager' if node == plan['manager'] else 'worker',
-                                         network_mode=plan.get('network_mode', 'lan'), artifact_mode=plan.get('artifact_mode', 'release')))
+                                         network_mode=plan.get('network_mode', 'lan'),
+                                         artifact_mode=plan.get('artifact_mode', 'release'),
+                                         experimental_desktop=plan.get('experimental_desktop', False)))
             if fresh_nodes[-1].get('preparation') != node.get('preparation'):
                 raise ValueError('Host preparation requirements changed; review a fresh plan')
             if node == plan['manager'] and node.get('preserve_containers') and current.get('container_details') != node['facts'].get('container_details'):
@@ -516,8 +558,10 @@ def apply(plan, state):
         if manager.get('preserve_containers'):
             run_step(state, 'protect-manager', lambda: phase(manager, plan, 'protect', log))
         manager_steps = ('fetch-manager', 'prepare-manager', 'load-manager') if plan.get('artifact_mode', 'release') == 'release' else ('build',)
-        for name in (*manager_steps, 'management', 'control-plane', 'handoff'):
+        for name in (*manager_steps, 'management', 'control-plane'):
             run_step(state, name, lambda name=name: phase(manager, plan, name, log))
+        if plan['workers']:
+            run_step(state, 'handoff', lambda: phase(manager, plan, 'handoff', log))
         for i, worker in enumerate(plan['workers']):
             run_step(state, f'upload-worker-{i}', lambda worker=worker: upload_runtime(worker, plan))
             run_step(state, f'transfer-worker-{i}', lambda worker=worker: transfer(manager, worker, plan, log))
@@ -545,7 +589,8 @@ def apply(plan, state):
                 run_step(state, f'gpu-worker-{i}', lambda worker=worker: phase(worker, plan, 'gpu-worker', log))
             if worker['kind'] == 'baremetal':
                 phase(worker, plan, 'check-protected', log)
-        run_step(state, 'join', lambda: phase(manager, plan, 'join', log))
+        if plan['workers']:
+            run_step(state, 'join', lambda: phase(manager, plan, 'join', log))
         for worker in plan['workers']:
             if worker['kind'] == 'baremetal':
                 phase(worker, plan, 'egress-check', log)

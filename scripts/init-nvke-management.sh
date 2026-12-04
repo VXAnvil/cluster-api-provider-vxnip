@@ -47,6 +47,12 @@ if [[ ${#images[@]} == 4 ]]; then
 fi
 # Read the provider files from the verified bundle when present.
 if [[ -d $bundle/provider ]]; then repo="$bundle/provider"; fi
+identity_helper="$repo/scripts/recover-nvke-identity.py"
+if [[ ! -f $identity_helper ]]; then
+    # A newer skill can supply the helper beside its initializer for an older bundle.
+    identity_helper="$(dirname "$(realpath "$0")")/recover-nvke-identity.py"
+fi
+[[ -f $identity_helper ]] || { echo "Missing NVKE identity recovery helper." >&2; exit 1; }
 for image in "${images[@]}"; do
     [[ $image =~ ^[a-zA-Z0-9./_-]+:[a-zA-Z0-9._-]+$ ]]
 done
@@ -94,6 +100,15 @@ nodes:
     listenAddress: "$address"
 YAML
     kind create cluster --name "$site" --config "$state/kind.yaml" --image "$node_image" --kubeconfig "$KUBECONFIG" --wait 120s
+fi
+if [[ -n ${VXNIP_CONTROL_PLANE_MEMORY_GIB:-} ]]; then
+    node="$site-control-plane"
+    [[ $(docker inspect --format '{{index .Config.Labels "io.x-k8s.kind.cluster"}}' "$node") == "$site" ]]
+    memory="${VXNIP_CONTROL_PLANE_MEMORY_GIB}g"
+    docker update --memory "$memory" --memory-swap "$memory" "$node"
+    bytes=$((VXNIP_CONTROL_PLANE_MEMORY_GIB * 1024 * 1024 * 1024))
+    [[ $(docker inspect --format '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}' "$node") == "$bytes $bytes" ]] ||
+        { echo "Kind management container memory limits differ from the plan." >&2; exit 1; }
 fi
 if [[ ! -s $KUBECONFIG ]]; then
     kind export kubeconfig --name "$site" --kubeconfig "$KUBECONFIG"
@@ -163,7 +178,7 @@ for file in enroll-nvke-vm-worker.sh prepare-nvke-vm-worker.sh configure-nvke-la
     install -m 0755 "$repo/scripts/$file" "$state/worker-bundle/$file"
 done
 install -m 0644 "$repo/scripts/nvke-enrollment-server.py" "$state/nvke-enrollment-server.py"
-install -m 0644 "$repo/scripts/recover-nvke-identity.py" "$state/recover-nvke-identity.py"
+install -m 0644 "$identity_helper" "$state/recover-nvke-identity.py"
 install -d -m 0700 "$state/bin"
 ln -sfn "$bundle/bin/kubectl" "$state/bin/kubectl"
 cat >"$state/bin/ssh" <<EOF

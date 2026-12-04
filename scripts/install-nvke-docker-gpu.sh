@@ -6,11 +6,19 @@ fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 phase=$1
 layout=$(realpath "$2")
 state=$(realpath -m "$3")
-repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=${VXNIP_PROVIDER_ROOT:-$(cd "$script_dir/.." && pwd)}
 # Both operators supply the same trusted, local shell configuration.
 source "$layout"
 : "${CLUSTER:?}" "${MANAGER_IP:?}" "${LAN_CIDR:?}" "${DOCKER_CIDR:?}" "${CP_IP:?}"
-: "${POD_CIDR:?}" "${SERVICE_CIDR:?}" "${WORKER_IP:?}" "${WORKER_GATEWAY:?}"
+: "${POD_CIDR:?}" "${SERVICE_CIDR:?}" "${WORKER_GATEWAY:?}"
+case $phase in
+    check-control-plane|control-plane)
+        : "${WORKER_IP?Set WORKER_IP explicitly (empty for a control-plane-only layout)}"
+        [[ -n $WORKER_IP || -n ${OVN_MTU:-} ]] || fail "Set OVN_MTU for a control-plane-only layout."
+        ;;
+    *) : "${WORKER_IP:?}" ;;
+esac
 [[ $CLUSTER =~ ^vxnip-[a-z0-9]([a-z0-9-]{0,20}[a-z0-9])?$ ]] || fail "Choose a unique vxnip-* name."
 network="$CLUSTER-routed"
 container="$CLUSTER-control-plane"
@@ -64,7 +72,8 @@ import subprocess
 import sys
 
 role, bridge, manager, lan, docker, cp, pod, service, worker, gateway = sys.argv[1:]
-manager, cp, worker, gateway = map(IPv4Address, (manager, cp, worker, gateway))
+manager, cp, gateway = map(IPv4Address, (manager, cp, gateway))
+worker = IPv4Address(worker) if worker else None
 networks = [IPv4Network(cidr) for cidr in (lan, docker, pod, service)]
 lan, docker, pod, service = networks
 private = [IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
@@ -74,7 +83,7 @@ if any(a.overlaps(b) for a, b in combinations(networks, 2)):
     sys.exit("LAN, Docker, Pod and Service CIDRs overlap.")
 if manager not in lan or cp not in docker or cp <= docker.network_address + 1 or cp == docker.broadcast_address:
     sys.exit("Manager/CP addresses do not match the LAN and Docker subnets.")
-if worker == manager or any(addr in net for addr in (worker, gateway) for net in (docker, pod, service)):
+if worker == manager or any(addr in net for addr in (worker, gateway) if addr is not None for net in (docker, pod, service)):
     sys.exit("Worker address or gateway conflicts with the layout.")
 routes = json.loads(subprocess.check_output(["ip", "-j", "-4", "route", "show", "table", "main"]))
 for route in routes:
@@ -217,6 +226,7 @@ control_plane() {
     check_manager
     remember_manager
     local current context hash key host image="${CP_IMAGE:-$container:local}"
+    local memory="${VXNIP_CONTROL_PLANE_MEMORY_GIB:-4}g"
     current=$(get_cluster_id)
     if [[ -n $current ]]; then
         [[ -e $state/cluster-request && $(cat "$state/cluster-request") == "$CLUSTER" ]] ||
@@ -226,7 +236,7 @@ control_plane() {
         docker network create --label "$marker=$CLUSTER" --subnet "$DOCKER_CIDR" \
             -o com.docker.network.bridge.gateway_mode_ipv4=routed "$network"
     fi
-    privilege bash "$repo/scripts/configure-vxnip-manager-network.sh" --install "$layout"
+    privilege bash "$script_dir/configure-vxnip-manager-network.sh" --install "$layout"
     if ! docker container inspect "$container" >/dev/null 2>&1; then
         if [[ -z ${CP_IMAGE:-} ]]; then
         context=$(mktemp -d "$state/build.XXXXXXXX")
@@ -247,11 +257,16 @@ control_plane() {
         fi
         docker run -d --name "$container" --hostname "$container" --label "$marker=$CLUSTER" \
             --restart unless-stopped --privileged --cgroupns private --network "$network" --ip "$CP_IP" \
-            --cpus 3 --memory 4g --memory-swap 4g \
+            --cpus 3 --memory "$memory" --memory-swap "$memory" \
             --mount "type=volume,source=$volume,target=/var" \
             --mount type=bind,source=/lib/modules,target=/lib/modules,readonly \
             --mount "type=bind,source=/boot/config-$(uname -r),target=/boot/config-$(uname -r),readonly" \
             --tmpfs /run --tmpfs /tmp -p '0.0.0.0::6443/tcp' -p '0.0.0.0::15005/tcp' -p '0.0.0.0::6081/udp' "$image"
+    fi
+    if [[ -n ${VXNIP_CONTROL_PLANE_MEMORY_GIB:-} ]]; then
+        local bytes=$((VXNIP_CONTROL_PLANE_MEMORY_GIB * 1024 * 1024 * 1024))
+        [[ $(docker inspect --format '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}' "$container") == "$bytes $bytes" ]] ||
+            fail "Tenant control-plane container memory limits differ from the plan."
     fi
     if [[ -n ${CP_IMAGE:-} ]]; then
         wait_for 30 docker exec "$container" ctr --namespace k8s.io version >/dev/null ||

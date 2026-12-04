@@ -8,12 +8,14 @@ import sys
 import tempfile
 import subprocess
 import stat
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
 
 RUNTIME = Path(__file__).resolve().parents[1] / 'skills/vxnip-cluster/scripts'
 sys.path.insert(0, str(RUNTIME))
+import client  # noqa: E402
 import cluster  # noqa: E402
 import reconcile  # noqa: E402
 import verify  # noqa: E402
@@ -302,6 +304,79 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(len(plan['networks']), 3)
         self.assertEqual(plan['release'], cluster.RELEASE)
 
+    def test_worker_count_rejects_invalid_values_and_mismatched_targets(self):
+        for count in (-1, True, 1.0, '1', 2, 0):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, 'worker_count'):
+                cluster.make_plan(dict(self.config, worker_count=count))
+        self.assertEqual(self.plan()['worker_count'], 1)
+
+    def test_zero_worker_release_plan_and_apply_defer_worker_phases(self):
+        self.config.update(artifact_mode='release', worker_count=0, workers=[])
+        actions = []
+        for network_mode in ('lan', 'tailscale'):
+            self.config['network_mode'] = network_mode
+            manager = self.machines['manager']
+            manager.update(tailscale='100.64.0.10', tailscale_state='Running')
+            manager['addresses'] = [dict(manager['addresses'][0], ifname='eth0'),
+                                    {'ifname': 'tailscale0', 'addr_info': []}]
+            with self.subTest(network_mode=network_mode):
+                plan = self.plan()
+                self.assertEqual(plan['worker_count'], 0)
+                self.assertEqual(plan['artifacts'], {})
+                self.assertEqual(settings.values({'plan': plan, 'node': plan['manager'],
+                                                  'root': '/test'})['WORKER_IP'], '')
+                actions.clear()
+                state = self.state / network_mode
+                state.mkdir()
+                result = json.dumps({'ready': True, 'plan_digest': cluster.digest(plan)}).encode()
+                with patch.object(cluster, 'probe', side_effect=lambda alias: copy.deepcopy(self.machines[alias])), \
+                        patch.object(cluster, 'upload_runtime'), \
+                        patch.object(cluster, 'phase', side_effect=lambda node, plan, name, log: actions.append(name)), \
+                        patch.object(cluster, 'remote', return_value=result):
+                    cluster.apply(plan, state)
+                self.assertEqual(actions, ['fetch-manager', 'prepare-manager', 'load-manager',
+                                           'management', 'control-plane', 'client', 'verify'])
+
+    def test_experimental_desktop_accepts_ubuntu_2604_within_narrow_limits(self):
+        self.config.update(artifact_mode='release', worker_count=0, workers=[], experimental_desktop=True)
+        self.machines['manager'].update(version='26.04', arch='amd64', virtualization='',
+                                        memory=14 * 2**30, available_memory=11 * 2**30,
+                                        cloud_init={'status': 'disabled', 'boot_status_code': 'disabled-by-marker-file'})
+        plan = self.plan()
+        self.assertTrue(plan['experimental_desktop'])
+        environment = settings.values({'plan': plan, 'node': plan['manager'], 'root': '/test'})
+        self.assertEqual(environment['VXNIP_CONTROL_PLANE_MEMORY_GIB'], '5')
+        self.assertEqual(plan['workers'], [])
+        self.config['experimental_desktop'] = False
+        with self.assertRaisesRegex(ValueError, 'Ubuntu 24.04'):
+            self.plan()
+        self.config['experimental_desktop'] = True
+
+        for field, value, message in (
+                ('memory', 14 * 2**30 - 1, '14 GiB RAM'),
+                ('available_memory', 11 * 2**30 - 1, '11 GiB available'),
+                ('swap', True, 'swap'),
+                ('seed_media', ['sr0'], 'detach'),
+                ('cloud_init', {'status': 'disabled'}, 'cloud-init')):
+            with self.subTest(field=field), patch.dict(self.machines['manager'], {field: value}):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.plan()
+
+        self.machines['manager']['available_memory'] -= 1
+        with patch.object(cluster, 'probe', return_value=self.machines['manager']), \
+                patch.object(cluster, 'run_step') as run_step:
+            with self.assertRaisesRegex(ValueError, '11 GiB available'):
+                cluster.apply(plan, self.state)
+        run_step.assert_not_called()
+
+    def test_experimental_desktop_requires_zero_worker_release_creation(self):
+        self.config['experimental_desktop'] = True
+        with self.assertRaisesRegex(ValueError, 'zero-worker create plan in release mode'):
+            self.plan()
+        self.config.update(worker_count=0, workers=[])
+        with self.assertRaisesRegex(ValueError, 'zero-worker create plan in release mode'):
+            self.plan()
+
     def test_default_lan_release_prepares_every_mixed_worker_without_tailscale(self):
         # No source-build override, Tailscale executable, prefs or interface.
         self.config.pop('artifact_mode')
@@ -558,6 +633,30 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn('completed.management', call.call_args.args[1])
         self.assertIn('flock -n', call.call_args.args[1])
 
+    def test_client_creates_private_parents_for_the_manager_account(self):
+        account = SimpleNamespace(pw_dir=str(self.state), pw_uid=12345, pw_gid=12345)
+        expected = [self.state / '.config', self.state / '.config/vxnip', self.state / '.config/vxnip/sites']
+        with patch.object(client.os, 'chown') as chown:
+            output = client.prepare_client_parents(account)
+        self.assertEqual(output, expected[-1])
+        self.assertEqual([call.args[0] for call in chown.call_args_list], expected)
+        self.assertTrue(all(call.args[1:] == (12345, 12345) for call in chown.call_args_list))
+        self.assertTrue(all(stat.S_IMODE(path.stat().st_mode) == 0o700 for path in expected))
+
+    def test_client_repairs_root_owned_vxnip_parents_only(self):
+        config = self.state / '.config'
+        sites = config / 'vxnip/sites'
+        sites.mkdir(parents=True)
+        account = SimpleNamespace(pw_dir=str(self.state), pw_uid=12345, pw_gid=12345)
+
+        def ownership(path):
+            return SimpleNamespace(st_uid=12345 if path == config else 0, st_mode=stat.S_IFDIR | 0o700)
+
+        with patch.object(Path, 'lstat', autospec=True, side_effect=ownership), \
+                patch.object(client.os, 'chown') as chown:
+            self.assertEqual(client.prepare_client_parents(account), sites)
+        self.assertEqual([call.args[0] for call in chown.call_args_list], [sites.parent, sites])
+
     def test_package_has_no_site_state_or_unrelated_files(self):
         script = Path(__file__).parent / 'package-cluster-skill.py'
         spec = importlib.util.spec_from_file_location('package_skill', script)
@@ -569,6 +668,10 @@ class BootstrapTests(unittest.TestCase):
             self.assertIsNone(archive.testzip())
             self.assertIn('vxnip-cluster/SKILL.md', archive.namelist())
             self.assertIn('vxnip-cluster/scripts/public-inputs.sh', archive.namelist())
+            for helper in ('init-nvke-management.sh', 'recover-nvke-identity.py'):
+                self.assertEqual(archive.read('vxnip-cluster/scripts/' + helper),
+                                 cluster.runtime_files()[helper].read_bytes())
+                self.assertIn(helper, cluster.runtime_hashes())
             self.assertTrue(all(name.startswith('vxnip-cluster/') for name in archive.namelist()))
             self.assertFalse(any('__pycache__' in name or 'settings.json' in name for name in archive.namelist()))
 
