@@ -1,6 +1,6 @@
 # VXNIP development and examples
 
-Run the commands below from the repository root. These examples cover local inventory, standalone host allocation, kubeadm bootstrap, and the pinned NVKE adapter. Use the [NVKE setup guide](nvke-quickstart.md) for the management bundle and worker installation workflow, and [operations](operations.md) for image builds and diagnostics.
+Run the commands below from the repository root. These examples cover local inventory, standalone host allocation, kubeadm bootstrap, and the pinned NVKE adapter. Use the [NVKE setup guide](https://github.com/VXAnvil/vxnip-utils/blob/main/docs/nvke-quickstart.md) in vxnip-utils for the management bundle and worker installation workflow, and its [operations guide](https://github.com/VXAnvil/vxnip-utils/blob/main/docs/operations.md) for image builds and diagnostics.
 
 ## Quickstart
 
@@ -59,6 +59,74 @@ kubectl -n default get vxnipmachines
 
 The controller verifies the SSH identity, then records a reservation for the machine's Kubernetes UID. Competing requests stay `Pending` while the host is claimed. Delete a standalone `VXNIPMachine` to release it. A host marked for deletion stays in the API until its reservation is released. The standalone workflow above only uses read-only SSH probes. Keep a physical machine in a single allocation system, since the standalone JSON inventory and the Kubernetes controller do not share reservations.
 
+## Run the controller
+
+The controller runs outside the management cluster as a systemd service. Build it with `go build ./cmd/vxnip-controller`, or copy `/usr/local/bin/vxnip-controller` from the `ghcr.io/vxanvil/cluster-api-provider-vxnip` image that CI publishes for each pushed commit (tagged with the commit ID; releases add a version tag).
+
+Before starting it, apply the CRDs and RBAC with the management kubeconfig selected:
+
+```sh
+kubectl apply -f config/crd
+kubectl apply -f config/crd/nvke
+kubectl apply -f config/rbac/capi.yaml
+kubectl apply -f config/rbac/nvke.yaml
+```
+
+`config/crd/nvke` and `config/rbac/nvke.yaml` are for the NVKE adapter, and `config/rbac/capi.yaml` is for CAPI-managed clusters. The two RBAC files grant the CAPI controllers and the `nvke-controller` service account access to VXNIP objects; they do not cover the VXNIP controller itself.
+
+The controller reads the management cluster from `KUBECONFIG`. Its identity needs cluster-wide access to the VXNIP resources and their status and finalizers, read access to CAPI Machines, Clusters and bootstrap Secrets, a leader-election Lease named `vxnip-controller` in `kube-system`, and Secret get/list/create/update in the Agent namespace. The supplied installers use the management cluster's admin kubeconfig. Metrics are off.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `KUBECONFIG` | in-cluster config, then `~/.kube/config` | Management cluster to reconcile |
+| `VXNIP_ENABLE_NVKE_INFRA` | off | `1` also serves the three kinds in `infrastructure.cluster.x-k8s.io` for the NVKE adapter |
+| `VXNIP_ENABLE_LEGACY_SSH` | off | `1` turns on SSH discovery and the SSH helper backend; needs `ssh` on `PATH` |
+| `VXNIP_AGENT_NAMESPACE` | `default` | Namespace for Agent identity, task and invitation Secrets |
+| `VXNIP_AGENT_LISTEN_ADDR` | unset | `IP:port` for the Agent HTTPS server, for example `192.168.50.10:19443`; unset means no Agent server |
+| `VXNIP_AGENT_TLS_CERT` | unset | Server certificate; required with `VXNIP_AGENT_LISTEN_ADDR`. Nodes pin it, so it doubles as their CA |
+| `VXNIP_AGENT_TLS_KEY` | unset | Server private key; required with `VXNIP_AGENT_LISTEN_ADDR` |
+| `VXNIP_AGENT_INSTALLER_BUNDLE` | unset | Node installer bundle served to new nodes; see the [bundle contract](agent-enrollment.md#installer-bundle) |
+
+The installers in vxnip-utils write a unit like this one for an Agent site whose management cluster runs in Docker. Replace the paths and address with your own:
+
+```ini
+[Unit]
+Description=VXNIP Provider
+After=docker.service
+Requires=docker.service
+
+[Service]
+Environment="PATH=/usr/local/bin:/usr/bin:/bin"
+Environment="KUBECONFIG=/var/lib/vxnip/management.kubeconfig"
+Environment=VXNIP_ENABLE_NVKE_INFRA=1
+Environment=VXNIP_ENABLE_LEGACY_SSH=0
+Environment=VXNIP_AGENT_NAMESPACE=default
+Environment=VXNIP_AGENT_LISTEN_ADDR=192.168.50.10:19443
+Environment=VXNIP_AGENT_TLS_CERT=/var/lib/vxnip/agent-control/ca.crt
+Environment=VXNIP_AGENT_TLS_KEY=/var/lib/vxnip/agent-control/server.key
+Environment=VXNIP_AGENT_INSTALLER_BUNDLE=/var/lib/vxnip/agent-control/node-installer.tar.gz
+ExecStart=/usr/local/bin/vxnip-controller
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Keep the key and kubeconfig readable by root only. The Agent server runs only on the elected leader. To serve the Agent API from a separate process, run `vxnip-agent-server --listen ... --cert ... --key ... --bundle ... --namespace ...` with the same kubeconfig and namespace.
+
+## Read failures in Kubernetes
+
+```bash
+kubectl get vxniphosts
+kubectl get vxniphost HOST -o jsonpath='{.status.discoveryMessage}'
+kubectl get vxniphost HOST -o jsonpath='{.status.conditions}'
+kubectl -n nvke-system get vxnipmachine.infrastructure.cluster.x-k8s.io MACHINE \
+  -o jsonpath='{.status.reason}{"\n"}{.status.message}{"\n"}'
+```
+
+Host status distinguishes SSH authentication, host key, timeout, routing, remote prerequisites and invalid inventory. The public explanation excludes remote stderr. Conditions record the observed generation and transition time. Bootstrap and reset failures retain allocation ownership and expose the failed operation. Detailed node logs remain on the node because bootstrap output can contain credentials.
+
 ## Bootstrap a two-VM workload cluster
 
 Example versions: Cluster API v1.13.6, workload Kubernetes v1.34.13 and Ubuntu 24.04. Install a CNI configured for the template's Pod CIDR.
@@ -99,7 +167,7 @@ The example uses the default kubeadm cloud-config for a single control plane and
 
 ## Test the NVKE infra adapter
 
-See the [NVKE setup guide](nvke-quickstart.md) for management setup, worker enrollment, and GPU worker checks.
+See the [NVKE setup guide](https://github.com/VXAnvil/vxnip-utils/blob/main/docs/nvke-quickstart.md) in vxnip-utils for management setup, worker enrollment, and GPU worker checks.
 
 The adapter targets the generic `infra` contract in NVKE commit `2f31480`. It uses the standard `infrastructure.cluster.x-k8s.io` group for cluster and machine objects, with the `VXNIPHost` inventory shared by both API groups. The kubeadm-only example uses `vxnip.infrastructure.cluster.x-k8s.io`.
 
@@ -141,4 +209,4 @@ Use the reproducible commands in [Contributing](../CONTRIBUTING.md#run-the-check
 
 ## Archived lab helpers
 
-Optional development utilities remain in [`hack/lab/`](../hack/lab/README.md). Installation and recovery do not invoke them, and management bundles exclude them.
+Optional lab utilities moved to [`hack/lab/` in vxnip-utils](https://github.com/VXAnvil/vxnip-utils/tree/main/hack/lab). Installation and recovery do not invoke them, and management bundles exclude them.

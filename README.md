@@ -8,15 +8,15 @@
 
 A Cluster API infrastructure provider for existing Linux machines. Nodes can register and report hardware through an outbound HTTPS Agent, receive allocation tasks, and run bootstrap/reset locally. VXNIP supports kubeadm bootstrap and NVIDIA NVKE's generic `infra` contract. Controller SSH control is disabled by default; the older SSH backend requires an explicit compatibility flag.
 
-For existing management sites, follow [outbound Agent enrollment](docs/agent-enrollment.md). A machine owner installs the local service once using administrator privileges. Subsequent registration, inventory, bootstrap and reset require neither a management-side SSH session nor a passwordless sudo rule. Registration adds a machine to inventory; allocation to a workload cluster is a separate operation.
+For existing management sites, follow [outbound Agent enrollment](https://github.com/VXAnvil/vxnip-utils/blob/main/docs/agent-enrollment.md#existing-site-migration); the [Agent protocol](docs/agent-enrollment.md) describes what the Provider serves. A machine owner installs the local service once using administrator privileges. Subsequent registration, inventory, bootstrap and reset require neither a management-side SSH session nor a passwordless sudo rule. Registration adds a machine to inventory; allocation to a workload cluster is a separate operation.
 
-The standalone [node installer](install-node.sh) asks for a manager address and invitation code. It detects AMD64/ARM64, verifies the manager's certificate against the invitation, downloads checksum-pinned native components, prepares dependencies and an isolated runtime, and enrolls its locally generated identity. No source checkout, manual machine hash, preinstalled Docker/containerd or invitation directory transfer is required. See [one-command installation](docs/agent-enrollment.md#one-command-node-installation).
+The standalone [node installer](https://github.com/VXAnvil/vxnip-utils/blob/main/install-node.sh), published from [vxnip-utils](https://github.com/VXAnvil/vxnip-utils), asks for a manager address and invitation code. It detects AMD64/ARM64, verifies the manager's certificate against the invitation, downloads checksum-pinned native components, prepares dependencies and an isolated runtime, and enrolls its locally generated identity. No source checkout, manual machine hash, preinstalled Docker/containerd or invitation directory transfer is required. See [one-command installation](https://github.com/VXAnvil/vxnip-utils/blob/main/docs/agent-enrollment.md#one-command-node-installation).
 
-Fresh NVIDIA Workers also prepare their driver and Container Toolkit automatically, preserve working installations, and resume after a required reboot. See [automatic NVIDIA dependencies](docs/agent-enrollment.md#automatic-nvidia-dependencies).
+Fresh NVIDIA Workers also prepare their driver and Container Toolkit automatically, preserve working installations, and resume after a required reboot. See [automatic NVIDIA dependencies](https://github.com/VXAnvil/vxnip-utils/blob/main/docs/agent-enrollment.md#automatic-nvidia-dependencies).
 
-The local [manager installer](install-manager.sh) creates a management site and Docker control plane. The manager installer and invitation-bound automatic Worker allocation are experimental; full fresh-site acceptance is pending the operator's manual run.
+The local [manager installer](https://github.com/VXAnvil/vxnip-utils/blob/main/install-manager.sh) creates a management site and Docker control plane. The manager installer and invitation-bound automatic Worker allocation are experimental; full fresh-site acceptance is pending the operator's manual run.
 
-The standalone [removal entry point](uninstall.sh) removes a Worker, a workload cluster with its Docker control plane, or the management cluster in dependency order. It waits for local Agent reset receipts before deleting the control plane. See [removal and teardown](docs/agent-enrollment.md#removal-and-teardown).
+The standalone [removal entry point](https://github.com/VXAnvil/vxnip-utils/blob/main/uninstall.sh) removes a Worker, a workload cluster with its Docker control plane, or the management cluster in dependency order. It waits for local Agent reset receipts before deleting the control plane. See [removal and teardown](https://github.com/VXAnvil/vxnip-utils/blob/main/docs/agent-enrollment.md#removal-and-teardown).
 
 **Status:** experimental NVKE integration, tested against revision `2f31480`. Current focus is stability, compatibility and reproducible setup.
 
@@ -25,9 +25,9 @@ The standalone [removal entry point](uninstall.sh) removes a Worker, a workload 
 - Discover CPU, memory, network and NVIDIA GPU information over SSH.
 - Verify host identity and manage exclusive host claims.
 - Bootstrap and release machines through kubeadm or the NVKE adapter.
-- Provide preparation, network recovery and diagnostic tooling for Ubuntu AMD64 and ARM64 workers, including bare-metal and virtual hosts.
+- Register Ubuntu AMD64 and ARM64 workers, including bare-metal and virtual hosts, through an outbound Agent.
 
-The core Provider manages host lifecycle. GPU runtime configuration and model deployment are separate concerns; the NVKE guide includes an NVIDIA GPU worker example.
+The core Provider manages host lifecycle. GPU runtime configuration and model deployment are separate concerns; the [NVKE guide](https://github.com/VXAnvil/vxnip-utils/blob/main/docs/nvke-quickstart.md) includes an NVIDIA GPU worker example.
 
 ## Try host discovery
 
@@ -44,14 +44,17 @@ These commands record local inventory and read host information; they do not joi
 
 ## Documentation
 
+Installers, the cluster setup skill, runtime releases and operations guides live in [vxnip-utils](https://github.com/VXAnvil/vxnip-utils). Releases published here before the split stay available.
+
 | Guide | Contents |
 | --- | --- |
-| [Cluster setup skill](docs/cluster-skill.md) | [Download preview](https://github.com/VXAnvil/cluster-api-provider-vxnip/releases/tag/skill-v0.3.0-rc.5): Codex/Claude Code setup from prebuilt runtimes, mixed architectures, LAN/optional Tailscale and read-only cluster inspection |
-| [Prepare public inputs](docs/public-inputs.md) | Fresh Ubuntu: fixed source, verified tools, node artifacts and management bundle |
-| [NVKE setup](docs/nvke-quickstart.md) | Management site, worker enrollment, Docker control plane and GPU worker example |
-| [Operations](docs/operations.md) | Images and bundles, terminal configuration, diagnostics and recovery |
-| [Development and examples](docs/development.md) | CLI details, host allocation, kubeadm and NVKE adapter examples, test commands |
-| [Kubernetes conformance](docs/conformance.md) | Run the Conformance suite with Hydrophone; [v1.36.3 result](docs/conformance/v1.36.3/README.md): 446 of 446 passed |
+| [Cluster setup skill](https://github.com/VXAnvil/vxnip-utils/blob/main/docs/cluster-skill.md) | [Download preview](https://github.com/VXAnvil/cluster-api-provider-vxnip/releases/tag/skill-v0.3.0-rc.5): Codex/Claude Code setup from prebuilt runtimes, mixed architectures, LAN/optional Tailscale and read-only cluster inspection |
+| [Prepare public inputs](https://github.com/VXAnvil/vxnip-utils/blob/main/docs/public-inputs.md) | Fresh Ubuntu: fixed source, verified tools, node artifacts and management bundle |
+| [NVKE setup](https://github.com/VXAnvil/vxnip-utils/blob/main/docs/nvke-quickstart.md) | Management site, worker enrollment, Docker control plane and GPU worker example |
+| [Operations](https://github.com/VXAnvil/vxnip-utils/blob/main/docs/operations.md) | Images and bundles, terminal configuration, diagnostics and recovery |
+| [Agent protocol](docs/agent-enrollment.md) | Agent transport, tasks, receipts, revocation, installer bundle and invitation contract |
+| [Development and examples](docs/development.md) | CLI details, host allocation, running the controller, kubeadm and NVKE adapter examples, test commands |
+| [Kubernetes conformance](https://github.com/VXAnvil/vxnip-utils/blob/main/docs/conformance.md) | Run the Conformance suite with Hydrophone; [v1.36.3 result](https://github.com/VXAnvil/vxnip-utils/blob/main/docs/conformance/v1.36.3/README.md): 446 of 446 passed |
 
 ## Compatibility
 
