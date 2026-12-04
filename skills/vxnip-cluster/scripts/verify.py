@@ -118,9 +118,10 @@ def main(settings):
     evidence = wait_bindings(settings)
     logs = root / 'verification-logs'
     logs.mkdir(mode=0o700, exist_ok=True)
+    bundle = root / 'work' / ('management-runtime' if plan.get('artifact_mode', 'release') == 'release' else 'management-bundle')
     for i, (source, worker) in enumerate(itertools.combinations(evidence, 2)):
         stamp = str(time.time_ns())
-        run_probe(['bash', str(root / 'runtime/pod-check.sh'), str(workload), api,
+        run_probe(['bash', str(bundle / 'provider/scripts/check-nvke-lab-workers.sh'), str(workload), api,
                    source['node'], worker['node']], logs / ('pod-' + str(i) + '-' + stamp + '.log'))
         run_probe(['bash', str(root / 'runtime/service-check.sh'), str(workload), source['node'],
                    worker['node']], logs / ('service-' + str(i) + '-' + stamp + '.log'))

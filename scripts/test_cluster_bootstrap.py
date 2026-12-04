@@ -668,7 +668,8 @@ class BootstrapTests(unittest.TestCase):
             self.assertIsNone(archive.testzip())
             self.assertIn('vxnip-cluster/SKILL.md', archive.namelist())
             self.assertIn('vxnip-cluster/scripts/public-inputs.sh', archive.namelist())
-            for helper in ('init-nvke-management.sh', 'recover-nvke-identity.py'):
+            for helper in ('init-nvke-management.sh', 'recover-nvke-identity.py',
+                           'authorize-provider-key.py', 'trust-host-key.py'):
                 self.assertEqual(archive.read('vxnip-cluster/scripts/' + helper),
                                  cluster.runtime_files()[helper].read_bytes())
                 self.assertIn(helper, cluster.runtime_hashes())
@@ -743,7 +744,7 @@ p.write_text(json.dumps(s))
             path = fake / name
             path.write_text(body)
             path.chmod(0o755)
-        for script in [RUNTIME / 'pod-check.sh', Path(__file__).parent / 'check-nvke-lab-workers.sh']:
+        for script in [Path(__file__).parent / 'check-nvke-lab-workers.sh']:
             for fail in ('0', '1'):
                 with self.subTest(script=script.name, fail=fail):
                     records.unlink(missing_ok=True)

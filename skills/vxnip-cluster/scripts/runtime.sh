@@ -146,7 +146,7 @@ worker)
         prep=$ROOT/input/provider/scripts/prepare-nvke-baremetal-worker.sh
         bash "$prep" --check "$artifacts" "$WORKER_USER" "$ROOT/worker-storage"
         bash "$prep" --apply "$artifacts" "$WORKER_USER" "$ROOT/worker-storage"
-        python3 "$ROOT/runtime/authorize.py" "$WORKER_USER" "$ROOT/input/provider.pub"
+        python3 "$ROOT/runtime/authorize-provider-key.py" "$WORKER_USER" "$ROOT/input/provider.pub"
     else
         bash "$ROOT/input/provider/scripts/prepare-nvke-vm-worker.sh" "$artifacts" "$WORKER_USER" "$ROOT/input/provider.pub"
     fi

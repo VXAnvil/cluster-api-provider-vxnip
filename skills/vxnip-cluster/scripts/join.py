@@ -25,21 +25,8 @@ def main(settings):
         key = worker['facts']['host_key']
         name = 'host-' + worker['facts']['machine_id'][:32]
         # Never trust a scan of an unknown address; use the key read over the operator's trusted SSH session.
-        if not key.startswith('ssh-ed25519 ') or '\n' in key:
-            raise ValueError('Invalid verified worker host key')
-        known = root / 'site/known-hosts'
-        existing = subprocess.run(['ssh-keygen', '-F', worker['address'], '-f', str(known)],
-                                  capture_output=True, text=True, check=False)
-        if existing.returncode == 0:
-            keys = [' '.join(line.split()[1:3]) for line in existing.stdout.splitlines()
-                    if line and not line.startswith('#')]
-            if key not in keys:
-                raise ValueError('Provider SSH host trust conflicts with the verified worker')
-        elif existing.returncode == 1:
-            with known.open('a') as stream:
-                stream.write('\n' + worker['address'] + ' ' + key + '\n')
-        else:
-            raise ValueError('Unable to read Provider SSH trust')
+        subprocess.run([sys.executable, str(Path(__file__).with_name('trust-host-key.py')), worker['address'], key,
+                        str(root / 'site/known-hosts')], check=True, timeout=30)
         spec = {'machineID': worker['facts']['machine_id'], 'nodeIP': worker['address'],
                 'sshTarget': worker['user'] + '@' + worker['address'], 'allowBootstrap': True}
         # A fresh bootstrap never adopts or patches existing inventory with the same name.

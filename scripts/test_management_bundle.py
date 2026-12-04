@@ -104,7 +104,8 @@ else:
             self.assertTrue((provider / "scripts" / name).is_file())
             self.assertTrue(os.access(provider / "scripts" / name, os.X_OK))
         dockerfile = (provider / "examples/nvke-docker-control-plane.Dockerfile").read_text()
-        for relative in re.findall(r"^COPY (?:--\S+ )?(\S+)", dockerfile, re.MULTILINE):
+        # The build supplies vxnip-portmap from verified artifacts or fetch-ovn-portmap.py.
+        for relative in set(re.findall(r"^COPY (?:--\S+ )?(\S+)", dockerfile, re.MULTILINE)) - {"scripts/vxnip-portmap"}:
             self.assertTrue((provider / relative).is_file(), relative)
 
     def test_three_image_bundle_preserves_install_enrollment_and_recovery(self):

@@ -8,10 +8,11 @@ fi
 
 artifacts=$(realpath "$1")
 script_dir=$(dirname "$(realpath "$0")")
+# shellcheck source=SCRIPTDIR/prepare-nvke-worker-common.sh
+source "$script_dir/prepare-nvke-worker-common.sh"
 ssh_user=$2
 public_key=$(realpath "$3")
 home=$(getent passwd "$ssh_user" | cut -d: -f6)
-group=$(id -gn "$ssh_user")
 [[ $ssh_user =~ ^[a-z_][a-z0-9_-]*$ && $home == /home/* ]]
 if ! systemd-detect-virt --vm --quiet || systemd-detect-virt --container --quiet; then
     echo "Use this script inside a dedicated VM." >&2
@@ -56,13 +57,7 @@ done
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y openssh-server openvswitch-switch python3 nftables "${packages[@]/#/./}"
-if [[ -e /opt/cni/bin/vxnip-portmap || -L /opt/cni/bin/vxnip-portmap ]]; then
-    [[ ! -L /opt/cni/bin/vxnip-portmap ]] && cmp -s "$artifacts/vxnip-portmap" /opt/cni/bin/vxnip-portmap || {
-        echo 'Refusing to replace an existing portmap binary.' >&2; exit 1;
-    }
-else
-    install -D -m 0755 "$artifacts/vxnip-portmap" /opt/cni/bin/vxnip-portmap
-fi
+install_checked 0755 "$artifacts/vxnip-portmap" /opt/cni/bin/vxnip-portmap
 install -D -m 0755 "$script_dir/ovn-portmap.py" /usr/local/libexec/vxnip-ovn-portmap
 install -D -m 0644 "$script_dir/../config/vxnip-ovn-portmap.service" /etc/systemd/system/vxnip-ovn-portmap.service
 
@@ -74,16 +69,10 @@ install -m 0644 nvke-agent.service spire-agent.service /etc/systemd/system/
 ln -sfn nvke-agent.service /etc/systemd/system/nke-agent.service
 install -o root -g root -m 0755 "$script_dir/vxnip-kubeadm" /usr/local/sbin/vxnip-kubeadm
 
-install -d -o "$ssh_user" -g "$group" -m 0700 "$home/.ssh"
-keys="$home/.ssh/authorized_keys"
-touch "$keys"
-grep -qxF "restrict $key" "$keys" || printf '%s\n' "restrict $key" >>"$keys"
-chown "$ssh_user:$group" "$keys"
-chmod 0600 "$keys"
+python3 "$script_dir/authorize-provider-key.py" --any-key-type "$ssh_user" "$public_key"
 sudoers=$(mktemp)
 trap 'rm -f "$sudoers"' EXIT
-printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/vxnip-kubeadm ""\n' "$ssh_user" >"$sudoers"
-visudo -cf "$sudoers"
+write_worker_sudoers "$ssh_user" "$sudoers"
 install -m 0440 "$sudoers" /etc/sudoers.d/vxnip-kubeadm
 systemctl daemon-reload
 systemctl enable --now vxnip-ovn-portmap.service

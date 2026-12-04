@@ -23,13 +23,14 @@ scripts/recover-nvke-identity.py
 scripts/enroll-nvke-vm-worker.sh
 scripts/prepare-nvke-vm-worker.sh
 scripts/prepare-nvke-baremetal-worker.sh
-scripts/prepare-nvke-baremetal-cloud-init.sh
+scripts/prepare-nvke-worker-common.sh
+scripts/authorize-provider-key.py
+scripts/trust-host-key.py
 scripts/vxnip-kubeadm
 scripts/configure-nvke-lab-host-recovery.sh
 scripts/configure-nvke-baremetal-ovn.sh
 scripts/ovn-portmap.py
 scripts/fetch-ovn-portmap.py
-scripts/install-ovn-portmap.sh
 scripts/configure-vxnip-manager-network.sh
 scripts/configure-vxnip-client.sh
 scripts/vxnip-network.py
