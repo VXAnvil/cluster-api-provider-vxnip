@@ -53,6 +53,8 @@ if [[ ! -f $identity_helper ]]; then
     identity_helper="$(dirname "$(realpath "$0")")/recover-nvke-identity.py"
 fi
 [[ -f $identity_helper ]] || { echo "Missing NVKE identity recovery helper." >&2; exit 1; }
+[[ -f $repo/deploy/vxnip/nvke-deploy.yaml ]] ||
+    { echo "This management bundle predates deploy/vxnip; use a newer one." >&2; exit 1; }
 for image in "${images[@]}"; do
     [[ $image =~ ^[a-zA-Z0-9./_-]+:[a-zA-Z0-9._-]+$ ]]
 done
@@ -146,10 +148,11 @@ export DEPLOY_PATHS_DIR="$state/deploy"
 export NVKE_CONTROLLER_RELEASES_DIR="$STACK_DIR/controller/test/fixtures/releases"
 mkdir -p "$DEPLOY_PATHS_DIR"
 cp -a "$STACK_DIR/controller/deploy/." "$DEPLOY_PATHS_DIR/"
-overlay="$DEPLOY_PATHS_DIR/capd-e2e"
-sed -i '/name: capd-reboot-controller,/d' "$overlay/nvke-deploy.yaml"
-sed -i 's/nodePort: 30440/nodePort: 30441/' "$overlay/spire-server-nodeport/spire-server-nodeport.yaml"
-sed -i 's/serverPort: "30440"/serverPort: "30441"/; s/installAfterInit: false/installAfterInit: true/; s/^    tag: tilt$/    tag: '"${profile_image##*:}"'/' "$overlay/controller/overlay.yaml"
+# VXNIP's own deploy target; its postgresql and controller charts come from NVKE's copy above.
+export DEPLOY_TARGET=vxnip
+mkdir -p "$DEPLOY_PATHS_DIR/vxnip"
+cp -a "$repo/deploy/vxnip/." "$DEPLOY_PATHS_DIR/vxnip/"
+printf '%s\n' 'profiles:' '  image:' "    tag: \"${profile_image##*:}\"" >>"$DEPLOY_PATHS_DIR/vxnip/controller/vxnip.yaml"
 
 if [[ ! -f $state/nvke-ready ]]; then
     bash "$STACK_DIR/controller/hack/ci/deploy-stack.sh" "$controller_image"
@@ -174,7 +177,7 @@ fi
 touch "$state/known-hosts"
 install -m 0644 "$state/ssh-key.pub" "$state/worker-bundle/provider.pub"
 install -m 0644 "$state/ca.crt" "$state/worker-bundle/ca.crt"
-for file in enroll-nvke-vm-worker.sh prepare-nvke-vm-worker.sh configure-nvke-lab-host-recovery.sh vxnip-kubeadm; do
+for file in enroll-nvke-vm-worker.sh prepare-nvke-vm-worker.sh prepare-nvke-worker-common.sh authorize-provider-key.py configure-nvke-lab-host-recovery.sh vxnip-kubeadm; do
     install -m 0755 "$repo/scripts/$file" "$state/worker-bundle/$file"
 done
 install -m 0644 "$repo/scripts/nvke-enrollment-server.py" "$state/nvke-enrollment-server.py"

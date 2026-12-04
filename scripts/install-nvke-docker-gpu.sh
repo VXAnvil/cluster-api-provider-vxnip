@@ -186,16 +186,7 @@ check_manager() {
     disk "$(docker info --format '{{.DockerRootDir}}')" 15 "$reserve"
 }
 
-remember_key() {
-    local addr=$1 key=$2
-    [[ $key =~ ^ssh-ed25519\ [A-Za-z0-9+/]+={0,3}$ ]] || fail "Invalid host key for $addr."
-    if ssh-keygen -F "$addr" -f "$PROVIDER_KNOWN_HOSTS" >"$state/known-host-match"; then
-        awk '!/^#/ {print $2 " " $3}' "$state/known-host-match" | grep -Fxq "$key" ||
-            fail "Existing SSH trust differs for $addr."
-    else
-        printf '\n%s %s\n' "$addr" "$key" >>"$PROVIDER_KNOWN_HOSTS"
-    fi
-}
+remember_key() { python3 "$script_dir/trust-host-key.py" "$1" "$2" "$PROVIDER_KNOWN_HOSTS"; }
 register_host() {
     local hash=$1 addr=$2 user=$3 name existing
     [[ $hash =~ ^[0-9a-f]{64}$ && $user =~ ^[a-z_][a-z0-9_-]*$ ]] || fail "Invalid enrollment identity."
@@ -241,10 +232,11 @@ control_plane() {
         if [[ -z ${CP_IMAGE:-} ]]; then
         context=$(mktemp -d "$state/build.XXXXXXXX")
         mkdir "$context/scripts" "$context/config"
-        cp "$repo/scripts/vxnip-kubeadm" "$repo/scripts/ovn-portmap.py" "$repo/scripts/fetch-ovn-portmap.py" "$context/scripts/"
+        cp "$repo/scripts/vxnip-kubeadm" "$repo/scripts/ovn-portmap.py" "$context/scripts/"
         cp "$repo/config/vxnip-ovn-portmap.service" "$context/config/"
         cp "$repo/examples/nvke-docker-control-plane.Dockerfile" "$context/Dockerfile"
-        if ! docker build --build-arg "NVKE_NODE_IMAGE=$CP_BASE_IMAGE" -t "$image" "$context"; then
+        if ! python3 "$repo/scripts/fetch-ovn-portmap.py" --output "$context/scripts/vxnip-portmap" ||
+           ! docker build --build-arg "NVKE_NODE_IMAGE=$CP_BASE_IMAGE" -t "$image" "$context"; then
             rm -rf -- "$context"
             fail "Docker control plane image build failed."
         fi
@@ -274,12 +266,15 @@ control_plane() {
         docker exec "$container" bash -ec '
             set -o pipefail
             if [[ ! -f /var/lib/vxnip-images-imported ]]; then
-                for archive in /usr/lib/nvke/k8s-matrix/v1.36.3/*/*.tgz /usr/lib/nvke/cni-ovn/2.4.2/*.tgz; do
+                for archive in /usr/lib/nvke/k8s-matrix/v1.36.3/*/*.tgz; do
                     test -f "$archive"
                     gzip -dc "$archive" | ctr --namespace k8s.io images import --all-platforms -
                 done
                 touch /var/lib/vxnip-images-imported
             fi'
+        # The NVKE base imports the OVN images on first boot.
+        wait_for 45 docker exec "$container" systemctl is-active --quiet nke-container-cni-images.service ||
+            fail "Control-plane OVN image import did not finish."
     fi
     wait_for 20 docker exec "$container" systemctl is-active --quiet ssh.service || fail "Control-plane SSH did not start."
     cloud_ready() { docker exec "$container" /usr/bin/cloud-init status | grep -Fx 'status: done'; }
@@ -397,24 +392,6 @@ PY
     fi
 }
 
-authorize_worker_key() {
-    local login_home authkey
-    login_home=$(getent passwd "$WORKER_USER" | cut -d: -f6)
-    [[ $login_home == /* && -d $login_home ]] || fail "The worker login needs a home directory."
-    authkey="$login_home/.ssh/authorized_keys"
-    [[ ! -L $login_home/.ssh && ! -L $authkey ]] || fail "Refusing a symlink in the worker SSH trust path."
-    local key
-    key=$(awk 'NR==1 {print "restrict", $1, $2}' "$state/provider.pub")
-    runuser -u "$WORKER_USER" -- bash -ec '
-        umask 077
-        mkdir -p "$HOME/.ssh"
-        chmod 0700 "$HOME/.ssh"
-        touch "$1"
-        chmod 0600 "$1"
-        if ! grep -Fxq -- "$2" "$1"; then printf "\n%s\n" "$2" >>"$1"; fi
-    ' _ "$authkey" "$key"
-}
-
 install_worker() {
     check_worker
     exec 8>/run/lock/vxnip-nvke-gpu-worker.lock
@@ -426,8 +403,7 @@ install_worker() {
     if [[ ! -e $state/prepared ]]; then
         NVKE_NVIDIA_RUNTIME=/usr/bin/nvidia-container-runtime bash "$repo/scripts/prepare-nvke-baremetal-worker.sh" \
             --apply "$WORKER_ARTIFACTS" "$WORKER_USER" "$WORKER_STORAGE"
-        bash "$repo/scripts/prepare-nvke-baremetal-cloud-init.sh"
-        authorize_worker_key
+        python3 "$repo/scripts/authorize-provider-key.py" "$WORKER_USER" "$state/provider.pub"
         touch "$state/prepared"
     else
         crictl --config=/dev/null --runtime-endpoint unix:///run/vxnip-nvke-containerd/containerd.sock --timeout 5s info |

@@ -146,6 +146,8 @@ def node_info(config, facts, role, mode='create', network_mode='lan', artifact_m
         raise ValueError(f'{role}: needs {min_cpu} CPUs, {min_memory} GiB RAM and {min_disk} GiB free disk')
     cloud = facts.get('cloud_init', {})
     cloud_ready = cloud.get('status') == 'done' or 'cloud_init' in preparation
+    if role == 'worker' and kind == 'baremetal':
+        cloud_ready |= facts.get('cidata_consumed') is True
     if experimental_desktop and kind == 'baremetal':
         cloud_ready |= cloud.get('status') == 'disabled' and cloud.get('boot_status_code') == 'disabled-by-marker-file'
     if mode == 'create' and (not cloud_ready or cloud.get('errors') or any(
@@ -242,7 +244,8 @@ def runtime_files():
     files = {p.name: p for p in HERE.iterdir() if p.suffix in ('.py', '.sh')}
     # A source checkout and the portable archive ship the same installer helpers.
     for name in ('install-nvke-docker-gpu.sh', 'configure-vxnip-manager-network.sh',
-                 'init-nvke-management.sh', 'recover-nvke-identity.py'):
+                 'init-nvke-management.sh', 'recover-nvke-identity.py',
+                 'authorize-provider-key.py', 'trust-host-key.py'):
         if name not in files:
             files[name] = HERE.parents[2] / 'scripts' / name
     return files

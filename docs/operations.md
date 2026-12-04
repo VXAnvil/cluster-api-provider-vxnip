@@ -4,7 +4,7 @@
 
 For a fresh Ubuntu host, [Prepare public inputs](public-inputs.md) supplies the public-source dependency image, verified artifacts and tools used by this workflow.
 
-Build on a Linux host with Docker BuildKit/Buildx whose native architecture matches the verified NVKE artifacts. Supply a Kind-derived dependency image with systemd and the pinned NVKE node dependencies. The builder installs Kubernetes 1.36.3, OVN 2.4.2, NVKE agent, SPIRE agent and their services from the checksum-verified artifacts. SSH, Python, sudo and cloud-init are installed at build time if missing. The published bundle carries the resulting image.
+Build on a Linux host with Docker BuildKit/Buildx whose native architecture matches the verified NVKE artifacts. Supply a Kind-derived dependency image with systemd and the pinned NVKE node dependencies. The builder installs Kubernetes 1.36.3, the OVN 2.4.2 charts, NVKE agent, SPIRE agent, portmap and their services from the checksum-verified artifacts. It checks that the dependency image carries the same OVN 2.4.2 images deb, which NVKE imports on first boot; build that image with it as `CAPD_CNI_IMAGES_DEB_PATH`. SSH, Python, sudo and cloud-init are installed at build time if missing. The published bundle carries the resulting image.
 
 ```bash
 bash scripts/build-nvke-control-plane.sh \
@@ -32,7 +32,7 @@ sudo bash /path/to/new-management-bundle/provider/scripts/init-nvke-management.s
   192.168.50.10 192.168.50.0/24 vxnip-site
 ```
 
-For a Docker tenant, set `CP_IMAGE=vxnip-control-plane:1.36.3` when running `install-nvke-docker-gpu.sh`. The installer verifies its labels and helper hash, imports its bundled Kubernetes and OVN image archives, and starts the tenant. The `CP_BASE_IMAGE` build path remains available for development.
+For a Docker tenant, set `CP_IMAGE=vxnip-control-plane:1.36.3` when running `install-nvke-docker-gpu.sh`. The installer verifies its labels and helper hash, imports its bundled Kubernetes image archives, waits for the OVN image import, and starts the tenant. The `CP_BASE_IMAGE` build path remains available for development.
 
 The kernel config included in the image must match the target Docker host. Build a new image for a different kernel. Node dependency packages and images must match the pinned NVKE revision and host architecture.
 

@@ -18,6 +18,8 @@ artifacts=$2
 ssh_user=$3
 storage_dir=${4:-}
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=SCRIPTDIR/prepare-nvke-worker-common.sh
+source "$repo/scripts/prepare-nvke-worker-common.sh"
 [[ $ssh_user =~ ^[a-z_][a-z0-9_-]*$ ]] || usage
 [[ $EUID == 0 ]] || fail "Run this procedure as root."
 arch=$(dpkg --print-architecture)
@@ -56,6 +58,9 @@ kubelet_listener=$(ss -H -ltn 'sport = :10250')
 [[ ! -e /var/lib/vxnip-kubeadm/current.json ]] || fail "The bootstrap helper already owns this node."
 [[ -z $(find /etc/cni/net.d -maxdepth 1 -type f ! -name .kubernetes-cni-keep -print -quit 2>/dev/null || true) ]] ||
     fail "An existing CNI configuration is present."
+# NVKE's node preflight accepts this regular file in place of cloud-init status.
+cidata=/var/lib/dsxos/.cidata-consumed
+[[ ! -L $cidata && ( -f $cidata || ! -e $cidata ) ]] || fail "Not a regular file: $cidata"
 
 runtime_root=/var/lib/vxnip-nvke-containerd
 if [[ -n $storage_dir ]]; then
@@ -92,9 +97,6 @@ for package in "$k8s" "$ovn"; do
         fail "The architecture of $package does not match $arch."
 done
 packages=(openvswitch-switch conntrack socat ethtool nftables)
-if ! command -v cloud-init >/dev/null; then
-    packages+=(cloud-init)
-fi
 apt_plan=$(apt-get -s --no-remove install "${packages[@]}")
 if grep -Eq '^Remv |^Inst [^ ]+ \[' <<<"$apt_plan"; then
     printf '%s\n' "$apt_plan" >&2
@@ -118,10 +120,7 @@ else
 fi
 trap 'rm -rf -- "$dir"' EXIT
 
-if ! command -v cloud-init >/dev/null && [[ ! -e /etc/cloud/cloud-init.disabled ]]; then
-    # The separate NoCloud preparation step supplies a seed with networking disabled.
-    install -D -o root -g root -m 0644 /dev/null /etc/cloud/cloud-init.disabled
-fi
+[[ -f $cidata ]] || install -D -o root -g root -m 0644 /dev/null "$cidata"
 export DEBIAN_FRONTEND=noninteractive
 apt-get -y --no-remove install "${packages[@]}"
 dpkg-deb --fsys-tarfile "$k8s" | tar -x -C "$dir" \
@@ -129,16 +128,6 @@ dpkg-deb --fsys-tarfile "$k8s" | tar -x -C "$dir" \
     ./lib/systemd/system/kubelet.service ./lib/systemd/system/kubelet.service.d/10-kubeadm.conf \
     "./$k8s_matrix"
 dpkg-deb --fsys-tarfile "$ovn" | tar -x -C "$dir" ./usr/lib/nvke/cni-ovn/2.4.2
-
-install_checked() {
-    local permissions=$1 source=$2 destination=$3
-    if [[ -e $destination || -L $destination ]]; then
-        [[ ! -L $destination ]] && cmp -s "$source" "$destination" ||
-            fail "Refusing to replace an existing file: $destination"
-    else
-        install -D -o root -g root -m "$permissions" "$source" "$destination"
-    fi
-}
 
 for tool in kubeadm kubelet crictl; do
     install_checked 0755 "$dir/usr/bin/$tool" "/usr/bin/$tool"
@@ -163,8 +152,7 @@ fi
 install_checked 0644 "$dir/lib/systemd/system/kubelet.service" /etc/systemd/system/kubelet.service
 install_checked 0644 "$dir/lib/systemd/system/kubelet.service.d/10-kubeadm.conf" /etc/systemd/system/kubelet.service.d/10-kubeadm.conf
 install_checked 0755 "$repo/scripts/vxnip-kubeadm" /usr/local/sbin/vxnip-kubeadm
-printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/vxnip-kubeadm ""\n' "$ssh_user" >"$dir/sudoers"
-visudo -cf "$dir/sudoers"
+write_worker_sudoers "$ssh_user" "$dir/sudoers"
 install_checked 0440 "$dir/sudoers" /etc/sudoers.d/vxnip-nvke-worker
 
 cat >"$dir/containerd.toml" <<'CONFIG'
@@ -238,4 +226,4 @@ done
    $(stat -Lc '%d:%i' "$shared_socket") == "$shared_inode" &&
    $(ip -4 route show default) == "$default_route" ]] ||
     fail "A shared runtime or the default route changed during preparation."
-printf 'Worker tools and independent CRI ready. Complete the cloud-init and OVN checks before creating a Machine.\n'
+printf 'Worker tools and independent CRI ready. Complete the OVN checks before creating a Machine.\n'

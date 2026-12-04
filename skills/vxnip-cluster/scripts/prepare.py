@@ -1,4 +1,4 @@
-"""Explicit pre-allocation swap/NoCloud preparation; never reset an allocation."""
+"""Explicit pre-allocation swap/CIDATA-marker preparation; never reset an allocation."""
 import json
 import os
 from pathlib import Path
@@ -19,9 +19,9 @@ def actions(config, facts, role, kind):
         if not devices or any(d['type'] != 'file' or d['used_kib'] != 0 for d in devices):
             raise ValueError('Swap preparation requires known, unused swap files; inspect active/in-use swap')
         result.append('disable_swap')
-    if facts.get('cloud_init', {}).get('status') != 'done' and requested.get('cloud_init'):
-        if facts.get('cloud_init_preparable') is not True:
-            raise ValueError('NoCloud preparation would replace unknown seed/configuration; inspect it first')
+    if facts.get('cloud_init', {}).get('status') != 'done' and facts.get('cidata_consumed') is not True and requested.get('cloud_init'):
+        if facts.get('cidata_consumed') is not False:
+            raise ValueError('The CIDATA marker path is not a regular file; inspect it first')
         result.append('cloud_init')
     return result
 
@@ -76,11 +76,14 @@ def main(settings):
         os.replace(temporary, fstab)
         subprocess.run(['systemctl', 'daemon-reload'], check=True)
     if 'cloud_init' in planned:
-        if not current['cloud_init_preparable']:
-            raise ValueError('NoCloud prerequisites changed')
-        subprocess.run(['bash', str(root / 'input/provider/scripts/prepare-nvke-baremetal-cloud-init.sh')], check=True, timeout=120)
+        marker = Path(probe.CIDATA)
+        if current['cidata_consumed'] is not False or marker.parent.is_symlink():
+            raise ValueError('CIDATA marker prerequisites changed')
+        marker.parent.mkdir(mode=0o755, exist_ok=True)
+        os.close(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644))
     after = probe.facts()
-    if (after['swap'] or after['cloud_init'].get('status') != 'done' or after['cloud_init'].get('errors')
+    if (after['swap'] or (after['cloud_init'].get('status') != 'done' and after['cidata_consumed'] is not True)
+            or after['cloud_init'].get('errors')
             or any(k != 'DEPRECATED' for k in after['cloud_init'].get('recoverable_errors', {}))
             or not preserve.preserved(before, preserve.snapshot())):
         raise ValueError('Host preparation failed readiness or changed protected shared resources')

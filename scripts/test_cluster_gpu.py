@@ -57,6 +57,13 @@ class GPUPlanningTests(unittest.TestCase):
             self.facts[worker['ssh']]['nvidia'] = None
         self.assertFalse(any(w['gpu'] for w in self.plan()['workers']))
 
+    def test_baremetal_worker_accepts_nvke_cidata_marker(self):
+        self.facts['spark-a']['cloud_init'] = {'status': 'disabled'}
+        with self.assertRaisesRegex(ValueError, 'cloud-init'):
+            self.plan()
+        self.facts['spark-a']['cidata_consumed'] = True
+        self.assertEqual(self.plan()['workers'][0]['preparation'], [])
+
     def test_gpu_prerequisites_fail_before_installation(self):
         for key in ('runtime', 'cdi_hook', 'cdi_all'):
             with self.subTest(key=key):
@@ -180,13 +187,15 @@ class CDIManifestTests(unittest.TestCase):
 class PreparationTests(unittest.TestCase):
     def test_swap_and_cloud_init_need_explicit_options_and_known_facts(self):
         value = gpu_facts(); value.update(swap=True, swap_devices=[{'path': '/swap.img', 'type': 'file', 'used_kib': 0}],
-                                         cloud_init={'status': 'disabled'}, cloud_init_preparable=True)
+                                         cloud_init={'status': 'disabled'}, cidata_consumed=False)
         self.assertEqual(prepare.actions({}, value, 'worker', 'baremetal'), [])
         options = {'prepare': {'disable_swap': True, 'cloud_init': True}}
         self.assertEqual(prepare.actions(options, value, 'worker', 'baremetal'), ['disable_swap', 'cloud_init'])
-        value['cloud_init_preparable'] = False
-        with self.assertRaisesRegex(ValueError, 'unknown seed'):
+        value['cidata_consumed'] = None
+        with self.assertRaisesRegex(ValueError, 'not a regular file'):
             prepare.actions(options, value, 'worker', 'baremetal')
+        value['cidata_consumed'] = True
+        self.assertEqual(prepare.actions(options, value, 'worker', 'baremetal'), ['disable_swap'])
         value['swap_devices'][0]['used_kib'] = 1
         with self.assertRaisesRegex(ValueError, 'unused'):
             prepare.actions(options, value, 'worker', 'baremetal')

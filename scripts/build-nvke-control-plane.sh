@@ -21,14 +21,18 @@ mkdir -p "$context/root" "$context/scripts" "$context/config"
 packages=(nvke-kubeadm-distro-1.36.3_1_"$arch".deb
     nvke-cni-ovn-charts-2.4.2_2.4.2_"$arch".deb
     nvke-cni-ovn-images-2.4.2_2.4.2_"$arch".deb)
-for file in "${packages[@]}" nvke-agent spire-agent nvke-agent.service spire-agent.service; do
+for file in "${packages[@]}" nvke-agent spire-agent nvke-agent.service spire-agent.service vxnip-portmap; do
     (cd "$artifacts"
      awk -v f="$file" '$2==f || $2=="*"f {print; count++} END {exit count!=1}' SHA256SUMS | sha256sum -c -)
 done
 for package in "${packages[@]}"; do
     [[ $(dpkg-deb -f "$artifacts/$package" Architecture) == "$arch" ]]
-    dpkg-deb --extract "$artifacts/$package" "$context/root"
 done
+# The NVKE base imports this OVN images deb on first boot.
+staged=$(docker run --rm --network none --entrypoint /usr/bin/sha256sum "$base" /usr/lib/nvke/e2e/cni-images.deb || true)
+[[ ${staged%% *} == $(sha256sum "$artifacts/${packages[2]}" | cut -d' ' -f1) ]] ||
+    { echo 'Build the dependency image with this OVN images deb as CAPD_CNI_IMAGES_DEB_PATH.' >&2; exit 1; }
+dpkg-deb --extract "$artifacts/${packages[0]}" "$context/root"
 # Debian node images use merged /usr. Normalize archive directories before COPY
 # so package /lib contents cannot replace the base image's /lib symlink.
 python3 - "$context/root" <<'PY_MERGE'
@@ -65,7 +69,7 @@ else
 fi
 install -m 0755 "$repo/scripts/vxnip-kubeadm" "$context/scripts/"
 install -m 0755 "$repo/scripts/ovn-portmap.py" "$context/scripts/"
-install -m 0755 "$repo/scripts/fetch-ovn-portmap.py" "$context/scripts/"
+install -m 0755 "$artifacts/vxnip-portmap" "$context/scripts/"
 install -m 0644 "$repo/config/vxnip-ovn-portmap.service" "$context/config/"
 # The dependency image may be built online once. All node versions come from
 # the verified artifacts and the resulting image is shipped inside the bundle.

@@ -158,10 +158,11 @@ for tool in nvke-agent spire-agent; do
 done
 docker rm "$cid" >/dev/null
 trap - EXIT
-(cd artifacts && sha256sum nvke-kubeadm-distro-*_${arch}.deb nvke-cni-ovn-*_${arch}.deb nvke-agent spire-agent nvke-agent.service spire-agent.service >SHA256SUMS)
+python3 provider/scripts/fetch-ovn-portmap.py --arch "$arch" --output "$root/artifacts/vxnip-portmap"
+(cd artifacts && sha256sum nvke-kubeadm-distro-*_${arch}.deb nvke-cni-ovn-*_${arch}.deb nvke-agent spire-agent nvke-agent.service spire-agent.service vxnip-portmap >SHA256SUMS)
 ```
 
-The seven helper inputs in `artifacts/SHA256SUMS` must all be present, match the intended architecture and pass verification. Preserve this manifest when copying the artifacts to workers. The Kubernetes package also carries its pinned runtime and control-plane images; it is more than a kubeadm executable.
+The eight helper inputs in `artifacts/SHA256SUMS` must all be present, match the intended architecture and pass verification. Preserve this manifest when copying the artifacts to workers. The Kubernetes package also carries its pinned runtime and control-plane images; it is more than a kubeadm executable.
 
 ## Build the profile and control-plane images, then package
 

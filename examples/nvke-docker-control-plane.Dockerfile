@@ -35,8 +35,9 @@ RUN rm -f /usr/local/bin/cloud-init /etc/default/nke-agent /etc/default/nvke-age
       > /etc/systemd/system/ssh.service.d/10-host-keys.conf && systemctl enable ssh.service
 COPY --chmod=0755 scripts/vxnip-kubeadm /usr/local/sbin/vxnip-kubeadm
 COPY --chmod=0755 scripts/ovn-portmap.py /usr/local/libexec/vxnip-ovn-portmap
-COPY --chmod=0755 scripts/fetch-ovn-portmap.py /usr/local/libexec/vxnip-fetch-portmap
+COPY --chmod=0755 scripts/vxnip-portmap /opt/cni/bin/vxnip-portmap
 COPY config/vxnip-ovn-portmap.service /etc/systemd/system/vxnip-ovn-portmap.service
-RUN python3 /usr/local/libexec/vxnip-fetch-portmap && systemctl enable vxnip-ovn-portmap.service
+RUN /opt/cni/bin/vxnip-portmap --version 2>&1 | grep -Fx 'CNI portmap plugin v1.9.0' && \
+    systemctl enable vxnip-ovn-portmap.service
 
 RUN chmod 0755 /usr/bin /usr/local/bin && test -x /usr/bin/kubeadm

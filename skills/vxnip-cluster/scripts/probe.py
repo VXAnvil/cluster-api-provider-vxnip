@@ -6,7 +6,11 @@ from pathlib import Path
 import pwd
 import re
 import shutil
+import stat
 import subprocess
+
+# NVKE's node preflight accepts this regular file in place of cloud-init status.
+CIDATA = '/var/lib/dsxos/.cidata-consumed'
 
 
 def facts():
@@ -57,6 +61,12 @@ def facts():
     except ValueError:
         cloud = {}
         unknown.append('cloud-init')
+    try:
+        cidata = stat.S_ISREG(os.lstat(CIDATA).st_mode) or None
+    except FileNotFoundError:
+        cidata = False
+    except OSError:
+        cidata = None
     blocks = json.loads(command(['lsblk', '-J', '-o', 'NAME,TYPE,LABEL']) or '{"blockdevices":[]}')['blockdevices']
 
     def seeds(devices):
@@ -111,10 +121,7 @@ def facts():
             'available_memory': mem['MemAvailable'], 'free_disk': shutil.disk_usage('/var/lib').free,
             'swap': bool(Path('/proc/swaps').read_text().splitlines()[1:]),
             'swap_devices': swap_devices,
-            'cloud_init_preparable': (bool(shutil.which('cloud-init')) and present('/etc/cloud/cloud-init.disabled') is True
-                and present('/var/lib/cloud/vxnip-nvke-cloud-init.disabled') is False
-                and present('/var/lib/cloud/seed/nocloud') is False
-                and present('/etc/cloud/cloud.cfg.d/zz-vxnip-nvke-lab.cfg') is False),
+            'cidata_consumed': cidata,
             'nvidia': nvidia, 'container_details': sorted(container_details, key=lambda d: d['id']),
             'virtualization': command(['systemd-detect-virt', '--vm'], optional=True),
             'container': command(['systemd-detect-virt', '--container'], optional=True),
