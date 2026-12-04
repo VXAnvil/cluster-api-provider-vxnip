@@ -158,8 +158,51 @@ class GPUTests(unittest.TestCase):
         self.value.validate_prepared_runtime = Mock(side_effect=lambda **kw: calls.append(('validate', kw)))
         self.value.prepare_driver = Mock(side_effect=lambda: self.value.save(driver=HEALTHY))
         self.value.prepare_toolkit = Mock(side_effect=lambda: calls.append(('toolkit', {})))
+        self.value.archive_stale_plugin_cdi = Mock()
         self.assertTrue(self.value.prepare())
         self.assertEqual(calls, [('validate', {'check_binaries': False}), ('toolkit', {}), ('validate', {})])
+
+    def plugin_cache(self, missing=True):
+        directory=self.root/'private-cdi'; directory.mkdir()
+        source=directory/'k8s.device-plugin.nvidia.com-gpu.json'
+        library=self.root/'libcuda.so.old'
+        if not missing: library.write_text('driver library')
+        spec={'kind':'k8s.device-plugin.nvidia.com/gpu','devices':[{'name':HEALTHY['uuids'][0]}],
+              'containerEdits':{'mounts':[{'hostPath':str(library)}]}}
+        source.write_text(json.dumps(spec))
+        self.value.state['driver']=HEALTHY
+        self.value.atomic_file=lambda path,data,mode:path.write_bytes(data)
+        return source,'cdi_spec_dirs = '+repr(['/etc/cdi','/var/run/cdi',str(directory)])
+
+    def test_stale_private_plugin_cache_is_backed_up_before_new_driver_is_used(self):
+        source,config=self.plugin_cache(); original=source.read_bytes()
+        with patch.object(gpu.Path,'lstat',return_value=SimpleNamespace(st_uid=0,st_mode=0o100600)):
+            self.value.archive_stale_plugin_cdi(config)
+        self.assertFalse(source.exists())
+        backups=list((self.root/'previous-cdi').glob('*.json'))
+        self.assertEqual(len(backups),1); self.assertEqual(backups[0].read_bytes(),original)
+
+    def test_healthy_private_plugin_cache_is_preserved(self):
+        source,config=self.plugin_cache(missing=False)
+        with patch.object(gpu.Path,'lstat',return_value=SimpleNamespace(st_uid=0,st_mode=0o100600)):
+            self.value.archive_stale_plugin_cdi(config)
+        self.assertTrue(source.exists()); self.assertFalse((self.root/'previous-cdi').exists())
+
+    def test_foreign_private_plugin_cache_is_preserved(self):
+        source,config=self.plugin_cache(); spec=json.loads(source.read_text());spec['devices'][0]['name']='GPU-foreign'
+        source.write_text(json.dumps(spec))
+        with patch.object(gpu.Path,'lstat',return_value=SimpleNamespace(st_uid=0,st_mode=0o100600)):
+            with self.assertRaisesRegex(RuntimeError,'different GPU identities'):
+                self.value.archive_stale_plugin_cdi(config)
+        self.assertTrue(source.exists()); self.assertFalse((self.root/'previous-cdi').exists())
+
+    def test_failed_cache_backup_keeps_original_device_description(self):
+        source,config=self.plugin_cache(); original=source.read_bytes()
+        self.value.atomic_file=Mock(side_effect=OSError('disk full'))
+        with patch.object(gpu.Path,'lstat',return_value=SimpleNamespace(st_uid=0,st_mode=0o100600)):
+            with self.assertRaises(OSError):
+                self.value.archive_stale_plugin_cdi(config)
+        self.assertEqual(source.read_bytes(),original)
 
     def test_standalone_contains_gpu_code_and_durable_resume_source(self):
         builder = module('build-node-install-script')

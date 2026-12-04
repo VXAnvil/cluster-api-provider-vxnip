@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 from urllib.request import urlopen
 
@@ -251,13 +252,64 @@ exec /usr/bin/nvidia-container-runtime "$@"
         if not matches:
             raise RuntimeError('Existing NVIDIA runtime binary cannot be verified.')
         if not check_binaries:
-            return
+            return text
         for binary in matches:
             protected(Path(binary))
             if not os.access(binary, os.X_OK):
                 raise RuntimeError('Existing NVIDIA runtime binary is not executable.')
         if str(PRIVATE_WRAPPER) in matches:
             protected(PRIVATE_CONFIG)
+        return text
+
+    def archive_stale_plugin_cdi(self, config):
+        # A previously allocated worker can retain a plugin-generated spec in
+        # its private runtime directory across reboots. A missing versioned
+        # driver library makes that spec stale after an automatic driver install.
+        # Leave shared CDI directories to NVIDIA's refresh service/the plugin.
+        directories = set()
+        for value in re.findall(r'(?m)^\s*cdi_spec_dirs\s*=\s*(\[[^\n]*\])', config):
+            directories.update(ast.literal_eval(value))
+        for directory in sorted(directories):
+            if directory in ('/etc/cdi', '/run/cdi', '/var/run/cdi'):
+                continue
+            root = Path(directory)
+            if not root.is_absolute():
+                raise RuntimeError('Prepared CDI directory is not absolute; original state is preserved.')
+            source = root / 'k8s.device-plugin.nvidia.com-gpu.json'
+            if not source.exists() and not source.is_symlink():
+                continue
+            self.secure_directory(root)
+            st = source.lstat()
+            if source.is_symlink() or not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+                raise RuntimeError('Private plugin CDI cache is not root-protected; it was preserved.')
+            data = source.read_bytes()
+            spec = json.loads(data)
+            devices = spec.get('devices', [])
+            if (spec.get('kind') != 'k8s.device-plugin.nvidia.com/gpu' or
+                    {d.get('name') for d in devices} != set(self.state['driver']['uuids'])):
+                raise RuntimeError('Private plugin CDI cache belongs to different GPU identities; it was preserved.')
+            edits = [spec.get('containerEdits', {}), *(d.get('containerEdits', {}) for d in devices)]
+            mounts = [m['hostPath'] for edit in edits for m in edit.get('mounts', [])]
+            if not any(not Path(name).exists() for name in mounts):
+                continue
+            backup = self.root / 'previous-cdi'
+            self.secure_directory(backup)
+            name = hashlib.sha256(str(source).encode() + b'\0' + data).hexdigest() + '.json'
+            self.atomic_file(backup / name, data, 0o600)
+            descriptor = os.open(backup, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+            if source.read_bytes() != data:
+                raise RuntimeError('Private plugin CDI cache changed during preparation; it was not removed.')
+            source.unlink()
+            descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+            self.say('✅ Archived an obsolete private GPU device cache; the device plugin will regenerate it.')
 
     def repository(self):
         sources = list(Path('/etc/apt/sources.list.d').glob('*.list')) + list(Path('/etc/apt/sources.list.d').glob('*.sources'))
@@ -323,7 +375,7 @@ exec /usr/bin/nvidia-container-runtime "$@"
             raise RuntimeError('Not all detected NVIDIA PCI devices are usable by the driver.')
         self.prepare_toolkit()
         if self.prepared:
-            self.validate_prepared_runtime()
+            self.archive_stale_plugin_cdi(self.validate_prepared_runtime())
         if self.driver() != before:
             raise RuntimeError('GPU driver or device identity changed during Toolkit preparation; inspect the private log.')
         self.say('✅ GPU dependencies are ready; driver and Toolkit verified.')
