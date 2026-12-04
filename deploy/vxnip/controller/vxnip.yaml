@@ -1,0 +1,7 @@
+# VXNIP's controller values over capd-e2e's. init-nvke-management.sh appends
+# profiles.image.tag from the management bundle.
+cni:
+  installAfterInit: true
+spiffe:
+  spire:
+    serverPort: "30441"

@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Modified for VXNIP: vxnip.yaml applies after NVKE's capd-e2e overlay.
+
+# The controller. Last, because it blocks on "no identity issued" until
+# SPIRE has issued its SVID, and it reads both Postgres and Temporal.
+chart:
+  name: nvke-controller
+  path: ../charts/controller
+release:
+  name: nvke-controller
+  namespace: nvke-controller
+values:
+  - values.yaml
+  - overlay.yaml
+  - vxnip.yaml
