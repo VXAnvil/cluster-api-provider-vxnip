@@ -12,7 +12,6 @@ config/crd/nvke/infrastructure.cluster.x-k8s.io_vxnipmachinetemplates.yaml
 config/rbac/capi.yaml
 config/rbac/nvke.yaml
 deploy/vxnip/nvke-deploy.yaml
-deploy/vxnip/capnico-crds/capnico-crds.yaml
 deploy/vxnip/controller/overlay.yaml
 deploy/vxnip/controller/release.yaml
 deploy/vxnip/controller/values.yaml

@@ -5,3 +5,10 @@ cni:
 spiffe:
   spire:
     serverPort: "30441"
+# VXNIP runs no CAPNICo. With these on, the controller exits without the NicoMachine CRD.
+controllers:
+  nico:
+    enabled: false
+capi:
+  rbac:
+    nico: false

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-# Modified for VXNIP: NVKE's capd-e2e list without its two CAPD-only items,
-# capd-reboot-controller and capd-cwe-rbac. See README.md.
+# Modified for VXNIP: NVKE's capd-e2e list without capd-reboot-controller,
+# capd-cwe-rbac and capnico-crds; VXNIP runs neither CAPD nor CAPNICo. See README.md.
 
 # VXNIP's deploy target for NVKE's deploy-stack.sh (DEPLOY_TARGET=vxnip). The
 # item order is the install order.
@@ -12,7 +12,6 @@ items:
   - {name: spire-server-nodeport, type: manifest}
   - {name: spire-oidc-provider-nodeport, type: manifest}
   - {name: nvke-spire-client, type: manifest}
-  - {name: capnico-crds, type: manifest}
   - {name: postgresql, type: helm}
   - {name: spire-crds, type: helm}
   - {name: temporal, type: helm}
