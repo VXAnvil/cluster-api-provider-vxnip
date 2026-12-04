@@ -103,7 +103,7 @@ func (s *Server) nodeStatus(w http.ResponseWriter, r *http.Request) {
 	ready := host.DeletionTimestamp.IsZero() && host.Spec.ConnectionMode == "Agent" && host.Annotations[api.AgentRetiredAnnotation] != "true" && host.Status.DiscoveryReady &&
 		host.Status.ObservedAt != nil && time.Since(host.Status.ObservedAt.Time) <= 2*time.Minute
 	respond(w, map[string]any{"host": host.Name, "verified": ready, "observedAt": host.Status.ObservedAt,
-		"allocated": host.Status.Claim != nil, "bootstrapAllowed": host.Spec.AllowBootstrap})
+		"allocated": host.Status.Claim != nil, "bootstrapAllowed": host.Spec.AllowBootstrap && host.Annotations[api.AgentRetiredAnnotation] != "true"})
 }
 
 func decode(w http.ResponseWriter, r *http.Request) (report, error) {

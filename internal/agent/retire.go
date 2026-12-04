@@ -14,8 +14,9 @@ import (
 )
 
 // retire revokes a node's connection only after local allocation cleanup has
-// been acknowledged. Disabling bootstrap with a resource-version update first
-// prevents a new reservation from racing with credential retirement.
+// been acknowledged. A resource-version-protected retirement annotation first
+// prevents a new reservation from racing with credential retirement. Host spec
+// allocation settings remain immutable under the published CRD's CEL rules.
 func (s *Server) retire(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		MachineID string `json:"machineID"`
@@ -45,16 +46,13 @@ func (s *Server) retire(w http.ResponseWriter, r *http.Request) {
 		if host.Spec.MachineID != id || host.Spec.ConnectionMode != "Agent" || host.Status.Claim != nil || !host.DeletionTimestamp.IsZero() {
 			return fmt.Errorf("release the current allocation before retiring this node")
 		}
-		if !host.Spec.AllowBootstrap {
-			if host.Annotations[api.AgentRetiredAnnotation] == "true" {
-				return nil
-			}
+		if host.Annotations[api.AgentRetiredAnnotation] == "true" {
+			return nil
 		}
 		if host.Annotations == nil {
 			host.Annotations = map[string]string{}
 		}
 		host.Annotations[api.AgentRetiredAnnotation] = "true"
-		host.Spec.AllowBootstrap = false
 		return s.Update(r.Context(), &host)
 	})
 	if err != nil {

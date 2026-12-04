@@ -26,6 +26,7 @@ func TestNodeRetirementRequiresReleasedClaimAndRevokesCredential(t *testing.T) {
 	s, body, invite := fixture(t)
 	exchange(t, s, "/v1/agent/enroll", invite, body, http.StatusOK)
 	host := getHost(t, s, body)
+	originalSpec := host.Spec
 	host.Status.Claim = &api.HostClaim{Name: "allocated-worker", UID: types.UID("allocation-id")}
 	if err := s.Status().Update(context.Background(), host); err != nil {
 		t.Fatal(err)
@@ -45,7 +46,8 @@ func TestNodeRetirementRequiresReleasedClaimAndRevokesCredential(t *testing.T) {
 			t.Fatalf("released retirement returned %d: %s", w.Code, w.Body.String())
 		}
 	}
-	if getHost(t, s, body).Spec.AllowBootstrap || s.authenticate(context.Background(), body.Hardware.ID, body.Credential) {
+	retired := getHost(t, s, body)
+	if retired.Spec != originalSpec || retired.Annotations[api.AgentRetiredAnnotation] != "true" || s.authenticate(context.Background(), body.Hardware.ID, body.Credential) {
 		t.Fatal("retired node can still allocate or authenticate")
 	}
 	exchange(t, s, "/v1/agent/check-in", body.Credential, body, http.StatusForbidden)

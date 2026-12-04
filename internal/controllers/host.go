@@ -111,7 +111,8 @@ func (r *HostReconciler) SetupWithManager(manager ctrl.Manager) error {
 	// Skip probe results and claims so publishing status does not trigger another probe.
 	changes := predicate.Or(predicate.GenerationChangedPredicate{}, predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			return e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero()
+			return e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero() ||
+				e.ObjectOld.GetAnnotations()[api.AgentRetiredAnnotation] != e.ObjectNew.GetAnnotations()[api.AgentRetiredAnnotation]
 		},
 	})
 	return ctrl.NewControllerManagedBy(manager).For(&api.VXNIPHost{}).
