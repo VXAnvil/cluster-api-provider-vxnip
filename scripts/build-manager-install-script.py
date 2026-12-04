@@ -25,7 +25,9 @@ FILES = [*node_pack.FILES, 'scripts/manager-install.py', 'scripts/manager-upgrad
 
 
 def payload():
-    names = sorted(set(FILES + [str(p.relative_to(ROOT)) for p in (ROOT / 'config/crd').rglob('*.yaml')]))
+    names = sorted(set(FILES + [str(p.relative_to(ROOT))
+                               for directory in ('config/crd', 'deploy/vxnip')
+                               for p in (ROOT / directory).rglob('*.yaml')]))
     data = io.BytesIO()
     with gzip.GzipFile(filename='', mode='wb', fileobj=data, mtime=0) as compressed, tarfile.open(fileobj=compressed, mode='w') as archive:
         for name in names:

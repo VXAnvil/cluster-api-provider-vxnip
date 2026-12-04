@@ -10,7 +10,7 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 FILES = [
     "scripts/prepare-agent-node.sh", "scripts/prepare-nvke-baremetal-worker.sh",
-    "scripts/prepare-nvke-baremetal-cloud-init.sh", "scripts/vxnip-kubeadm",
+    "scripts/prepare-nvke-worker-common.sh", "scripts/vxnip-kubeadm",
     "scripts/ovn-portmap.py", "scripts/install-node-agent.sh", "scripts/vxnip-node-agent.py",
     "internal/discovery/probe.py", "config/vxnip-ovn-portmap.service", "config/node-install-runtime.json",
     "scripts/node-network.py",

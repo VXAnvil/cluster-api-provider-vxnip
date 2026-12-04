@@ -44,6 +44,14 @@ class ManagerTests(unittest.TestCase):
         value.k = Mock(); value.save = Mock(); value.network_peer = Mock(); value.clear_installer_taint = Mock()
         return value
 
+    def test_standalone_manager_includes_the_vxnip_deploy_target(self):
+        with tarfile.open(fileobj=io.BytesIO(builder.payload()), mode='r:gz') as archive:
+            names=set(archive.getnames())
+        expected={str(p.relative_to(ROOT)) for p in (ROOT/'deploy/vxnip').rglob('*.yaml')}
+        self.assertIn('deploy/vxnip/nvke-deploy.yaml', expected)
+        self.assertTrue(expected.issubset(names))
+        self.assertIn('scripts/prepare-nvke-worker-common.sh', names)
+
     def test_uninvited_inventory_is_never_enumerated_or_allocated(self):
         value = self.fixture(); value.reconcile()
         value.k.assert_not_called(); value.network_peer.assert_not_called()

@@ -2,6 +2,7 @@
 """Install an outbound VXNIP node using only a manager address and invite."""
 import argparse
 import datetime
+import errno
 import fcntl
 import getpass
 import hashlib
@@ -35,7 +36,7 @@ RUNTIME = Path("/opt/vxnip/runtime")
 AGENT_STATE = Path('/var/lib/vxnip-agent')
 RETIRED_STATE = Path('/var/lib/vxnip-retired')
 PACKAGES = ["ca-certificates", "curl", "iproute2", "iptables", "kmod", "openvswitch-switch",
-            "conntrack", "socat", "ethtool", "nftables", "cloud-init", "procps", "util-linux", "openssl", "tar", "gzip"]
+            "conntrack", "socat", "ethtool", "nftables", "procps", "util-linux", "openssl", "tar", "gzip"]
 
 
 class InstallError(Exception):
@@ -126,6 +127,51 @@ def atomic(path, content, mode=0o600):
 
 def save(path, value):
     atomic(path, json.dumps(value, sort_keys=True).encode())
+
+
+def sync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def archive_private(source, destination):
+    """Retain private state durably before removing it across filesystems."""
+    if source.is_symlink() or not (source.is_file() or source.is_dir()):
+        raise InstallError('Unexpected private backup input; original state is preserved: ' + str(source))
+    try:
+        source.rename(destination)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        temporary = destination.with_name(destination.name + '.copying')
+
+        def copy(path, target):
+            if path.is_symlink():
+                raise InstallError('Private backup contains a symlink; original state is preserved.')
+            if path.is_dir():
+                secure_directory(target)
+                for child in path.iterdir():
+                    copy(child, target / child.name)
+                sync_directory(target)
+            elif path.is_file():
+                atomic(target, path.read_bytes())
+            else:
+                raise InstallError('Private backup contains an unsupported file; original state is preserved.')
+
+        if temporary.exists() or temporary.is_symlink() or destination.exists() or destination.is_symlink():
+            raise InstallError('Private backup destination already exists; original state is preserved.')
+        copy(source, temporary)
+        os.replace(temporary, destination)
+        sync_directory(destination.parent)
+        if source.is_dir():
+            shutil.rmtree(source)
+        else:
+            source.unlink()
+    sync_directory(destination.parent)
+    sync_directory(source.parent)
 
 
 def secure_directory(path):
@@ -439,11 +485,6 @@ class Installer:
                    capture_output=True).stdout.decode().strip() != "installed"]
         if not missing:
             return
-        if "cloud-init" in missing:
-            cloud = Path("/etc/cloud")
-            secure_directory(cloud)
-            if not (cloud / "cloud-init.disabled").exists():
-                atomic(cloud / "cloud-init.disabled", b"", 0o644)
         self.run_command(["apt-get", "update", "-qq"])
         plan = subprocess.check_output(["apt-get", "-s", "--no-remove", "install", *missing], text=True)
         validate_apt_plan(plan)
@@ -497,7 +538,6 @@ class Installer:
             for item in swaps:
                 self.run_command(["swapoff", item["path"]])
             atomic(fstab, "".join(lines).encode(), 0o644)
-        self.run_command(["bash", str(self.tree / "scripts/prepare-nvke-baremetal-cloud-init.sh")])
         self.run_command(["modprobe", "openvswitch"])
         self.run_command(["modprobe", "br_netfilter"])
         atomic(Path("/etc/sysctl.d/90-vxnip-agent.conf"), b"net.ipv4.ip_forward=1\nnet.bridge.bridge-nf-call-iptables=1\n", 0o644)
@@ -769,17 +809,17 @@ def switch_manager(server=None, code=None):
         if len(routes) == 1 and routes[0].get('gateway') == profile['managerIP']:
             subprocess.run(['ip', '-4', 'route', 'del', destination, 'via', profile['managerIP'], 'dev', routes[0]['dev']], check=True)
     if receipts.exists():
-        receipts.rename(backup / 'receipts')
+        archive_private(receipts, backup / 'receipts')
     names = ['journal.json', 'invitation', 'gpu.json']
     if server is None:
         names.append('reconnect.json')
     for name in names:
         path = STATE / name
         if path.exists():
-            path.rename(backup / name)
+            archive_private(path, backup / name)
     # Move the active connection last: a crash before this point can retry the
     # old server's idempotent retirement; afterwards no old journal remains.
-    CONFIG.parent.rename(backup / 'connection')
+    archive_private(CONFIG.parent, backup / 'connection')
     say('✅ Original allocation released and identity retired. Private configuration is backed up; machine identity and verified downloads are preserved.')
 
 

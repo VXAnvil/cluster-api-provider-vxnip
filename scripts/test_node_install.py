@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import hashlib
+import errno
 import importlib.util
 import io
 import os
@@ -117,6 +118,37 @@ class InstallerTests(unittest.TestCase):
         finally:
             os.close(descriptor)
 
+    def test_private_archive_crosses_filesystems_without_losing_credentials(self):
+        source=self.root/'journal.json'; source.write_text('{"credential":"private"}')
+        destination=self.root/'archived.json'
+        with patch.object(Path,'rename',side_effect=OSError(errno.EXDEV,'cross-device link')):
+            install.archive_private(source,destination)
+        self.assertFalse(source.exists())
+        self.assertEqual(json.loads(destination.read_text()),{'credential':'private'})
+        self.assertEqual(destination.stat().st_mode & 0o777,0o600)
+
+    def test_failed_cross_filesystem_copy_keeps_original_credentials(self):
+        source=self.root/'journal.json'; source.write_text('original credentials')
+        destination=self.root/'archived.json'
+        with patch.object(Path,'rename',side_effect=OSError(errno.EXDEV,'cross-device link')), \
+             patch.object(install,'atomic',side_effect=OSError(errno.ENOSPC,'disk full')):
+            with self.assertRaises(OSError):
+                install.archive_private(source,destination)
+        self.assertEqual(source.read_text(),'original credentials')
+        self.assertFalse(destination.exists())
+
+    def test_cross_filesystem_connection_directory_is_preserved_completely(self):
+        source=self.root/'connection'; source.mkdir()
+        (source/'config.json').write_text('private config')
+        (source/'ca.crt').write_text('trusted CA')
+        destination=self.root/'archived'
+        with patch.object(Path,'rename',side_effect=OSError(errno.EXDEV,'cross-device link')), \
+             patch.object(install,'secure_directory',side_effect=lambda p:p.mkdir(mode=0o700)):
+            install.archive_private(source,destination)
+        self.assertFalse(source.exists())
+        self.assertEqual((destination/'config.json').read_text(),'private config')
+        self.assertEqual((destination/'ca.crt').read_text(),'trusted CA')
+
     def test_resume_uses_saved_inputs_without_a_terminal(self):
         saved={'endpoint':'https://manager:19443','invitation':'a'*64,'pin':'b'*64,'steps':{}}
         (self.root/'journal.json').write_text(json.dumps(saved))
@@ -232,6 +264,8 @@ class InstallerTests(unittest.TestCase):
             names=archive.getnames()
         self.assertIn('config/node-artifacts.json',names)
         self.assertIn('scripts/vxnip-node-agent.py',names)
+        self.assertIn('scripts/prepare-nvke-worker-common.sh',names)
+        self.assertNotIn('scripts/prepare-nvke-baremetal-cloud-init.sh',names)
         self.assertFalse(any(name.endswith(('.key','config.json')) for name in names))
 
 
