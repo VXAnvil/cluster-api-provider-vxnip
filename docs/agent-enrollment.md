@@ -131,4 +131,24 @@ Installation state and logs are root-only under `/var/lib/vxnip-installer`. Re-r
 
 On an already registered node, the same command checks both the local service and its authenticated, recent manager heartbeat. It enables/starts a stopped Agent and waits for a new heartbeat. An unreachable manager or revoked identity produces an actionable failure while retaining the original identity and allocation. Online-status checks do not update inventory or dispatch pending tasks. Never delete installer or Agent state to bypass an existing allocation. Only one installer can run on a machine at a time.
 
+## Removal and teardown
+
+For a site created by `install-manager.sh`, download `uninstall.sh` and its matching `uninstall.sh.sha256` from the same repository revision on the management host. Verify them with `sha256sum -c uninstall.sh.sha256`. This self-contained entry point also works with the previously installed manager; no checkout, node-side SSH or reinstall is needed.
+
+Choose one command on the management host:
+
+| Command | Result |
+| --- | --- |
+| `sudo bash uninstall.sh worker worker-1` | Drain and remove this worker pool; wait for the local Agent reset receipt, released claim and removed Node. Preserve the workload control plane and management cluster. |
+| `sudo bash uninstall.sh cp` | Remove the site's workers first, then the workload cluster, Docker control plane, private volume including etcd data and routed network. Preserve the management cluster. |
+| `sudo bash uninstall.sh manager` | Perform workload teardown first, then stop this site's Provider/API services and delete its management Kind cluster. |
+
+The command displays its scope and asks for the exact worker/site/cluster name once. Use `--dry-run` to preview scope, `--yes` to accept that scope non-interactively, and `--state /var/lib/vxnip-manager/OTHER-SITE` for a different installation record. `--timeout 900` is the default per cleanup phase. An interrupted command resumes from its saved target IDs and receipts when repeated; it does not recreate removed resources.
+
+Removal persists a disabled worker slot and upgrades the local command wrapper before restarting the reconciler, so an old automatic allocator cannot recreate the removed pool after a reboot. A disabled slot cannot be reactivated by issuing another invitation. Node Agent credentials, its isolated runtime and GPU drivers remain installed; removing a Worker is departure from the workload cluster, not uninstalling the host's Agent. After management deletion the retained Agents have no running manager to contact. Retargeting/removing those local Agents is a separate operation.
+
+An offline node, failed reset or identity mismatch retains the management services and claim for diagnosis. There is no force-finalizer removal or SSH fallback. Docker resources require this installation's ownership label and unchanged IDs; unrelated containers and shared Docker/containerd are retained. The management delete command refuses sites adopted with `--existing-state`, other hosted workload clusters, active claims and unfinished tasks. Install caches, original state and root-only removal receipts are retained; the installer refuses to rebuild a deleted site from its old journal.
+
+The teardown paths have automated behavioral and network-command-double coverage. Full destructive teardown of a newly installed physical site still requires operator acceptance.
+
 The source of `install-node.sh` is `scripts/node-install.py`; regenerate with `python3 scripts/build-node-install-script.py`. `scripts/test_node_install.py` verifies that the standalone entry point matches its source, as well as architecture selection, certificate rejection, checksums, resume behavior, unsafe archive rejection, existing allocation protection and ambiguous mutation handling.

@@ -14,6 +14,8 @@ The standalone [node installer](install-node.sh) asks for a manager address and 
 
 The local [manager installer](install-manager.sh) creates a management site and Docker control plane. The manager installer and invitation-bound automatic Worker allocation are experimental; full fresh-site acceptance is pending the operator's manual run.
 
+The standalone [removal entry point](uninstall.sh) removes a Worker, a workload cluster with its Docker control plane, or the management cluster in dependency order. It waits for local Agent reset receipts before deleting the control plane. See [removal and teardown](docs/agent-enrollment.md#removal-and-teardown).
+
 **Status:** experimental NVKE integration, tested against revision `2f31480`. Current focus is stability, compatibility and reproducible setup.
 
 ## Capabilities

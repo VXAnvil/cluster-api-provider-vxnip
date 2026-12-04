@@ -33,7 +33,7 @@ class ManagerTests(unittest.TestCase):
     def fixture(self):
         value = object.__new__(manager.Manager)
         value.path = self.root; value.env = {}; value.site = self.root / 'site'
-        (value.site / 'agent-control').mkdir(parents=True)
+        (value.site / 'agent-control').mkdir(parents=True, exist_ok=True)
         (value.site / 'agent-control/node-installer.tar.gz').write_bytes(b'verified bundle')
         (value.path / 'vxnip-controller').write_bytes(b'verified controller')
         value.state = {'steps': {'cluster': 'complete'}, 'workers': 1, 'name': 'vxnip-test', 'cluster': 'vxnip-w-test',
@@ -46,6 +46,23 @@ class ManagerTests(unittest.TestCase):
         value = self.fixture(); value.reconcile()
         value.k.assert_not_called(); value.network_peer.assert_not_called()
         self.assertFalse(any(call.args[:2] == ('create', 'nodepool') for call in value.nvke.call_args_list))
+
+    def test_removed_slot_cannot_be_automatically_reallocated(self):
+        value = self.fixture(); value.state['slots']['worker-1'] = {'host': 'host-a', 'disabled': True}
+        value.reconcile()
+        value.k.assert_not_called(); value.network_peer.assert_not_called()
+
+    def test_paused_or_deleting_site_never_reconciles(self):
+        for change in [{'reconcilePaused': True}, {'lifecycle': {'cp': {'phase': 'pending'}}}]:
+            value = self.fixture(); value.state.update(change)
+            value.reconcile(); value.nvke.assert_not_called()
+
+    def test_install_cannot_recreate_a_deleted_site(self):
+        value = self.fixture(); value.state['lifecycle'] = {'cp': {'phase': 'complete'}}
+        value.phase = Mock()
+        with self.assertRaisesRegex(ValueError, '删除流程'):
+            value.install()
+        value.phase.assert_not_called()
 
     def test_only_first_machine_bound_to_this_slot_is_allocated(self):
         value = self.fixture(); machine = 'a' * 64; host = 'host-' + machine[:32]
@@ -114,7 +131,12 @@ class ManagerTests(unittest.TestCase):
             names = archive.getnames()
             self.assertIn('scripts/node-network.py', names)
             self.assertIn('scripts/manager-upgrade.py', names)
+            self.assertIn('scripts/manager-remove.py', names)
             self.assertFalse(any(n.endswith(('.key', '.kubeconfig')) or '/private/' in n or '/__pycache__/' in n for n in names))
+
+    def test_standalone_removal_entry_matches_allowlisted_source(self):
+        self.assertEqual((ROOT / 'uninstall.sh').read_text(), builder.content(removal=True))
+        self.assertIn("scripts/manager-remove.py", builder.content(removal=True))
 
     def test_bootstrap_management_explicitly_disables_ssh_backend(self):
         value = self.fixture(); value.bundle = self.root / 'runtime'; value.state['lan'] = '192.168.50.0/24'

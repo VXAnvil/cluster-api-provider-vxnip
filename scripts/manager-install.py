@@ -141,7 +141,12 @@ class Manager:
                         '--request-timeout=20s', *args], data=data).stdout
 
     def nvke(self, *args):
-        return command([str(self.bundle / 'bin/nvkectl'), '--site', self.state['name'], *args], env=self.env).stdout
+        result = command([str(self.bundle / 'bin/nvkectl'), '--site', self.state['name'], *args], env=self.env, check=False)
+        if result.returncode:
+            with (self.path / 'install.log').open('a') as output:
+                output.write(result.stdout + result.stderr)
+            raise RuntimeError('NVKE 操作未完成，私有诊断日志：' + str(self.path / 'install.log'))
+        return result.stdout
 
     def wait(self, label, check, seconds=600):
         print(label + '…', flush=True)
@@ -290,6 +295,8 @@ test -z "$(ss -H -ltn 'sport = :22')"
 
     def issue(self, slot, machine_id=None, node_ip=None):
         previous = self.state['slots'].get(slot)
+        if previous and previous.get('disabled'):
+            raise ValueError('此工作位已移除，原退出记录保留；不会通过重新签发邀请码隐式恢复分配。')
         if previous and previous.get('host'):
             raise ValueError('这个工作位已绑定机器，请保留身份并正常管理原节点。')
         if previous:
@@ -409,6 +416,8 @@ test -z "$(ss -H -ltn 'sport = :22')"
         self.logged(['bash', str(ROOT / 'scripts/configure-vxnip-manager-network.sh'), '--install', str(path)])
 
     def reconcile(self):
+        if self.state.get('reconcilePaused') or self.state.get('lifecycle', {}).get('cp'):
+            return
         if 'cluster' not in self.state['steps'] or self.state['steps']['cluster'] != 'complete':
             return
         clusters = collection(self.nvke('get', 'clusters', '-o', 'json'), 'clusters')
@@ -416,7 +425,7 @@ test -z "$(ss -H -ltn 'sport = :22')"
         pools = collection(self.nvke('get', 'nodepools', '--cluster', self.state['cluster'], '-o', 'json'), 'nodePools')
         for index in range(1, self.state['workers'] + 1):
             slot = 'worker-' + str(index); record = self.state['slots'].get(slot)
-            if not record:
+            if not record or record.get('disabled'):
                 continue
             if not record.get('host'):
                 invitation = json.loads(self.k('get', 'secret', record['secret'], '--ignore-not-found', '-o', 'json') or 'null')
@@ -503,19 +512,22 @@ test -z "$(ss -H -ltn 'sport = :22')"
                 self.w('patch', 'node', n['metadata']['name'], '--type=json', '-p', json.dumps(patch))
 
     def status(self):
+        expected = sum(not self.state['slots'].get('worker-' + str(i), {}).get('disabled', False)
+                       for i in range(1, self.state['workers'] + 1))
         result = {'manager': self.state['address'], 'cluster': self.state['cluster'], 'steps': self.state['steps'],
-                  'expectedWorkers': self.state['workers'], 'slots': {k: {'host': v.get('host'), 'expires': v.get('expires')} for k, v in self.state['slots'].items()},
+                  'expectedWorkers': expected, 'slots': {k: {'host': v.get('host'), 'expires': v.get('expires'), 'disabled': v.get('disabled', False)} for k, v in self.state['slots'].items()},
+                  'lifecycle': self.state.get('lifecycle', {}), 'reconcilePaused': self.state.get('reconcilePaused', False),
                   'workloadKubeconfig': str(self.path / 'workload.kubeconfig')}
-        if (self.path / 'workload.kubeconfig').exists():
+        if (self.path / 'workload.kubeconfig').exists() and not self.state.get('lifecycle', {}).get('cp'):
             nodes = json.loads(self.w('get', 'nodes', '-o', 'json'))['items']
             result['nodes'] = [{'name': n['metadata']['name'], 'uid': n['metadata']['uid'], 'providerID': n['spec'].get('providerID'),
                                'ready': any(c['type'] == 'Ready' and c['status'] == 'True' for c in n['status'].get('conditions', []))} for n in nodes]
-            result['ready'] = len(nodes) == self.state['workers'] + 1 and all(n['ready'] for n in result['nodes'])
+            result['ready'] = len(nodes) == expected + 1 and all(n['ready'] for n in result['nodes'])
         else:
             result['ready'] = False
         return result
 
-    def service(self):
+    def service(self, start=True):
         program = '/usr/local/sbin/vxnip-manager'
         wrapper = '#!/bin/sh\nexec /usr/bin/python3 ' + shlex.quote(str(ROOT / 'scripts/manager-install.py')) + ' --state ' + shlex.quote(str(self.path)) + ' "$@"\n'
         if Path(program).exists():
@@ -545,9 +557,12 @@ UMask=0077
 WantedBy=multi-user.target
 ''').encode(), 0o644)
         command(['systemctl', 'daemon-reload'])
-        command(['systemctl', 'enable', '--now', unit.name])
+        if start:
+            command(['systemctl', 'enable', '--now', unit.name])
 
     def install(self):
+        if self.state.get('lifecycle', {}).get('cp') or self.state.get('lifecycle', {}).get('manager'):
+            raise ValueError('此站点已进入删除流程；请用原卸载命令继续，安装器不会重建已删除的集群。')
         self.phase('dependencies', '准备 A 端依赖', lambda: self.logged(['bash', str(ROOT / 'skills/vxnip-cluster/scripts/prerequisites.sh'), 'manager']), replay_safe=True)
         self.phase('runtime', '下载并校验管理运行时', self.runtime, replay_safe=True)
         self.phase('images', '加载已验证镜像', lambda: images.prepare(self.path / 'work/management-bundle', self.bundle, self.state['arch']),
@@ -621,8 +636,11 @@ def main():
     parser.add_argument('--preserve-container', action='append', default=[])
     parser.add_argument('--gpu-workers', action='store_true', help='Install a device plugin for reported NVIDIA workers with an already prepared CDI runtime')
     parser.add_argument('--existing-state', type=Path)
-    parser.add_argument('action', nargs='?', default='install', choices=['install', 'status', 'invite', 'reconcile'])
+    parser.add_argument('action', nargs='?', default='install', choices=['install', 'status', 'invite', 'reconcile', 'remove-worker', 'delete-cp', 'delete-manager'])
     parser.add_argument('slot', nargs='?', default='worker-1')
+    parser.add_argument('--yes', action='store_true', help='Confirm the displayed removal scope without an interactive prompt')
+    parser.add_argument('--dry-run', action='store_true', help='Display removal scope without changing the cluster')
+    parser.add_argument('--timeout', type=int, default=900, help='Seconds to wait for each Agent cleanup/deletion phase')
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error('请使用 sudo 运行本机管理命令。')
@@ -646,10 +664,16 @@ def main():
         elif args.action == 'status':
             print(json.dumps(manager.status(), ensure_ascii=False, indent=2))
         elif args.action == 'invite':
+            if manager.state.get('reconcilePaused') or manager.state.get('lifecycle', {}).get('cp'):
+                raise ValueError('站点正在退出或已删除，请先处理原删除流程。')
             if args.slot not in ['worker-' + str(i) for i in range(1, manager.state['workers'] + 1)]:
                 raise ValueError('未知工作位。')
             manager.issue(args.slot)
             print('管理端：https://' + manager.state['address'] + ':19443\n邀请码：' + manager.state['slots'][args.slot]['code'])
+        elif args.action in ('remove-worker', 'delete-cp', 'delete-manager'):
+            removal = module('manager_remove', ROOT / 'scripts/manager-remove.py')
+            removal.execute(manager, {'remove-worker': 'worker', 'delete-cp': 'cp', 'delete-manager': 'manager'}[args.action],
+                            args.slot, args.timeout, args.yes, args.dry_run)
         else:
             # The persistent reconciler locks each iteration so local CLI commands remain available.
             fcntl.flock(lock, fcntl.LOCK_UN)
