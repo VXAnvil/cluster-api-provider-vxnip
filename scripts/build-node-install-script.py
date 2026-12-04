@@ -8,7 +8,7 @@ HEADER = '''#!/bin/bash
 set -euo pipefail
 [[ $EUID == 0 ]] || { echo '请使用 sudo bash 运行安装命令。' >&2; exit 1; }
 if ! command -v python3 >/dev/null; then
-    for file in /etc/kubernetes/kubelet.conf /etc/kubernetes/bootstrap-kubelet.conf /var/lib/vxnip-kubeadm/current.json; do
+    for file in /etc/kubernetes/kubelet.conf /etc/kubernetes/bootstrap-kubelet.conf /var/lib/vxnip-kubeadm/current.json /var/lib/homelab-kubeadm/current.json /var/lib/etcd/member; do
         [[ ! -e $file ]] || { echo '这台机器已有集群配置，已保留原状态。' >&2; exit 1; }
     done
     apt-get update -qq

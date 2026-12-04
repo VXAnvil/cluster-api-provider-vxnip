@@ -2,9 +2,12 @@
 import hashlib
 import importlib.util
 import io
+import os
+import pty
 import json
 from pathlib import Path
 import tarfile
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -41,6 +44,68 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual(len(pins[kind][arch]['sha256']), 64)
         with self.assertRaises(install.InstallError):
             install.architecture('i386')
+
+    def test_address_shorthand_and_invitation_paste_normalization(self):
+        self.assertEqual(install.endpoint(' 10.0.0.52 ')[0], 'https://10.0.0.52:19443')
+        self.assertEqual(install.endpoint('Manager.Example:19444/')[0], 'https://manager.example:19444')
+        self.assertEqual(install.endpoint('https://Manager.Example:443/')[0], 'https://manager.example')
+        for value in ['http://manager', 'https://user:pass@manager', 'https://manager/path', 'manager:99999']:
+            with self.assertRaises(install.InstallError):
+                install.endpoint(value)
+        self.assertEqual(install.invitation(' VXNIP1.'+'A'*64+'.'+'B'*64+' '), ('a'*64,'b'*64))
+
+    def test_real_nonseekable_tty_is_detected(self):
+        pid, descriptor = pty.fork()
+        if pid == 0:
+            os._exit(0 if install.terminal_available() else 1)
+        try:
+            _, status = os.waitpid(pid, 0)
+            self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+        finally:
+            os.close(descriptor)
+
+    def test_resume_uses_saved_inputs_without_a_terminal(self):
+        saved={'endpoint':'https://manager:19443','invitation':'a'*64,'pin':'b'*64,'steps':{}}
+        (self.root/'journal.json').write_text(json.dumps(saved))
+        with patch.object(install,'STATE',self.root), patch.object(install,'CONFIG',self.root/'config.json'), \
+             patch.object(install.os,'geteuid',return_value=0), patch.object(install,'secure_directory'), \
+             patch.object(install,'preflight'), patch.object(install,'terminal_available',return_value=False), \
+             patch.object(install,'Installer') as constructor, patch.object(sys,'argv',['node-install.py']):
+            install.main()
+        self.assertEqual(constructor.call_args.args[:2],('https://manager:19443','vxnip1.'+'a'*64+'.'+'b'*64))
+        constructor.return_value.run.assert_called_once()
+
+    def test_missing_agent_service_is_restarted_without_reenrollment(self):
+        config={'endpoint':'https://manager:19443','machineID':'a'*64,'credential':'secret'}
+        path=self.root/'config.json';path.write_text(json.dumps(config))
+        with patch.object(install,'CONFIG',path), patch.object(install,'machine_identity',return_value='a'*64), \
+             patch.object(install.subprocess,'run') as command, patch.object(install,'wait_for_registration',return_value=True) as online:
+            command.return_value.returncode=3
+            install.installed_node(config['endpoint'])
+        self.assertEqual(path.read_text(),json.dumps(config))
+        self.assertIn('enable',command.call_args.args[0])
+        self.assertGreater(online.call_args.args[1],0)
+
+    def test_full_corrupt_partial_is_redownloaded_instead_of_range_loop(self):
+        data=b'good';target=self.root/'runtime';target.with_suffix('.partial').write_bytes(b'bad!')
+        def fetch(request,**_):
+            self.assertIsNone(request.get_header('Range'))
+            return Response(data)
+        with patch.object(install,'urlopen',side_effect=fetch):
+            install.download('https://download.test/runtime',target,hashlib.sha256(data).hexdigest(),4)
+
+    def test_manager_update_keeps_verified_original_bundle_after_preparation(self):
+        instance=object.__new__(install.Installer)
+        instance.server='https://manager:19443';instance.identity='a'*64;instance.node_ip='10.0.0.2';instance.tls=None
+        instance.cache=self.root;instance.tree=self.root/'tree'
+        original=self.root/'installer.tar.gz';original.write_bytes(b'old verified bundle')
+        instance.state={'credential':'c'*64,'invitation':'d'*64,'bundleSHA256':hashlib.sha256(original.read_bytes()).hexdigest(),'steps':{'host':'complete'}}
+        metadata={'schema':1,'bundlePath':'/v1/agent/installer-bundle','bundleSHA256':'e'*64,'bundleSize':42}
+        with patch.object(install,'urlopen',return_value=Response(json.dumps(metadata).encode())), \
+             patch.object(install,'download') as download, patch.object(install,'extract') as extract:
+            instance.bootstrap()
+        download.assert_not_called();extract.assert_called_once_with(original,instance.tree,4*1024**2)
+        self.assertEqual(original.read_bytes(),b'old verified bundle')
 
     def test_certificate_mismatch_rejected_before_credentials_or_install(self):
         with patch.object(install.ssl, 'get_server_certificate', return_value='untrusted'), \
@@ -108,6 +173,8 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual((Path(__file__).parents[1]/'install-node.sh').read_text(),builder.content())
         packer=module('package-node-installer')
         packer.pack(self.root/'installer.tar.gz')
+        packer.pack(self.root/'same-input-different-output-name.tar.gz')
+        self.assertEqual((self.root/'installer.tar.gz').read_bytes(),(self.root/'same-input-different-output-name.tar.gz').read_bytes())
         with tarfile.open(self.root/'installer.tar.gz') as archive:
             names=archive.getnames()
         self.assertIn('config/node-artifacts.json',names)

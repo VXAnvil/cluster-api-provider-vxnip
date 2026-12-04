@@ -82,7 +82,26 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/agent/check-in", s.checkIn)
 	mux.HandleFunc("POST /v1/agent/bootstrap", s.bootstrap)
 	mux.HandleFunc("GET /v1/agent/installer-bundle", s.installerBundle)
+	mux.HandleFunc("GET /v1/agent/status", s.nodeStatus)
 	return mux
+}
+
+// nodeStatus observes an authenticated node without dispatching a task or
+// modifying its inventory. Installers use it to verify existing installations.
+func (s *Server) nodeStatus(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("machineID")
+	if !discovery.ValidMachineID(id) || !s.authenticate(r.Context(), id, token(r)) {
+		http.Error(w, "node identity rejected", http.StatusForbidden)
+		return
+	}
+	var host api.VXNIPHost
+	if err := s.Get(r.Context(), client.ObjectKey{Name: "host-" + id[:32]}, &host); err != nil {
+		http.Error(w, "node registration unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	ready := host.DeletionTimestamp.IsZero() && host.Spec.ConnectionMode == "Agent" && host.Status.DiscoveryReady &&
+		host.Status.ObservedAt != nil && time.Since(host.Status.ObservedAt.Time) <= 2*time.Minute
+	respond(w, map[string]any{"host": host.Name, "verified": ready, "observedAt": host.Status.ObservedAt})
 }
 
 func decode(w http.ResponseWriter, r *http.Request) (report, error) {

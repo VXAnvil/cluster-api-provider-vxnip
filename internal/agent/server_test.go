@@ -182,3 +182,36 @@ func TestAllocatedHostMigrationPreservesClaim(t *testing.T) {
 		t.Fatal("migration changed allocation")
 	}
 }
+
+func TestAuthenticatedStatusDoesNotDispatchOrMutate(t *testing.T) {
+	s, body, invitation := fixture(t)
+	exchange(t, s, "/v1/agent/enroll", invitation, body, http.StatusOK)
+	before := getHost(t, s, body)
+	task := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "pending-task", Namespace: s.Namespace, Labels: map[string]string{taskHostLabel: before.Name}}, Data: map[string][]byte{"phase": []byte("Pending")}}
+	if err := s.Create(context.Background(), task); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodGet, "/v1/agent/status?machineID="+body.Hardware.ID, nil)
+	r.Header.Set("Authorization", "Bearer "+body.Credential)
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"verified":true`) {
+		t.Fatalf("status failed: %d %s", w.Code, w.Body.String())
+	}
+	after := getHost(t, s, body)
+	if after.ResourceVersion != before.ResourceVersion {
+		t.Fatal("status endpoint changed the Host")
+	}
+	if err := s.Get(context.Background(), client.ObjectKeyFromObject(task), task); err != nil {
+		t.Fatal(err)
+	}
+	if string(task.Data["phase"]) != "Pending" {
+		t.Fatal("status endpoint dispatched a task")
+	}
+	r.Header.Set("Authorization", "Bearer "+strings.Repeat("d", 64))
+	w = httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden {
+		t.Fatal("status endpoint accepted wrong credential")
+	}
+}

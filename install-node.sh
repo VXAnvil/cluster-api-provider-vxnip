@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ $EUID == 0 ]] || { echo '请使用 sudo bash 运行安装命令。' >&2; exit 1; }
 if ! command -v python3 >/dev/null; then
-    for file in /etc/kubernetes/kubelet.conf /etc/kubernetes/bootstrap-kubelet.conf /var/lib/vxnip-kubeadm/current.json; do
+    for file in /etc/kubernetes/kubelet.conf /etc/kubernetes/bootstrap-kubelet.conf /var/lib/vxnip-kubeadm/current.json /var/lib/homelab-kubeadm/current.json /var/lib/etcd/member; do
         [[ ! -e $file ]] || { echo '这台机器已有集群配置，已保留原状态。' >&2; exit 1; }
     done
     apt-get update -qq
@@ -13,10 +13,12 @@ exec /usr/bin/python3 - "$@" <<'VXNIP_NODE_INSTALLER_PYTHON'
 #!/usr/bin/python3
 """Install an outbound VXNIP node using only a manager address and invite."""
 import argparse
+import datetime
 import fcntl
 import getpass
 import hashlib
 import hmac
+from http.client import IncompleteRead
 import ipaddress
 import json
 import os
@@ -44,6 +46,14 @@ PACKAGES = ["ca-certificates", "curl", "iproute2", "iptables", "kmod", "openvswi
 
 class InstallError(Exception):
     pass
+
+
+class InvitationError(InstallError):
+    pass
+
+
+def say(message):
+    print(message, flush=True)
 
 
 def atomic(path, content, mode=0o600):
@@ -79,22 +89,28 @@ def architecture(machine=None):
 
 
 def endpoint(value):
-    if "://" not in value:
+    value = value.strip()
+    shorthand = "://" not in value
+    if shorthand:
         value = "https://" + value
     parsed = urlsplit(value)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in {"", "/"}:
         raise InstallError("请输入 HTTPS 管理端地址，例如 https://10.0.0.52:19443")
     try:
-        port = parsed.port or 443
+        port = parsed.port or (19443 if shorthand else 443)
     except ValueError:
         raise InstallError("管理端端口无效。") from None
     if not 1 <= port <= 65535:
         raise InstallError("管理端端口无效。")
-    return value.rstrip("/"), parsed.hostname, port
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = "[" + host + "]"
+    canonical = "https://" + host + (":" + str(port) if port != 443 else "")
+    return canonical, parsed.hostname, port
 
 
 def invitation(value):
-    parts = value.strip().split(".")
+    parts = value.strip().lower().split(".")
     if len(parts) != 3 or parts[0] != "vxnip1" or any(not re.fullmatch(r"[a-f0-9]{64}", p) for p in parts[1:]):
         raise InstallError("邀请码格式无效，请使用管理端新生成的完整邀请码。")
     return parts[1], parts[2]
@@ -172,10 +188,11 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def download(url, target, expected, size=None, context=None):
+def download(url, target, expected, size=None, context=None, label="组件"):
     if urlsplit(url).scheme != "https":
         raise InstallError("下载地址必须使用 HTTPS。")
     if target.exists() and sha256(target) == expected:
+        say(label + "：已校验缓存，继续使用。")
         return target
     partial = target.with_suffix(target.suffix + ".partial")
     for attempt in range(4):
@@ -183,11 +200,12 @@ def download(url, target, expected, size=None, context=None):
         if offset and size is not None and offset == size and sha256(partial) == expected:
             partial.replace(target)
             return target
-        if size is not None and offset > size:
+        if size is not None and offset >= size:
             partial.unlink()
             offset = 0
         request = Request(url, headers={"User-Agent": "VXNIP-node-installer/1"})
         if offset:
+            say(label + "：从 " + str(offset // 1024**2) + " MiB 继续下载。")
             request.add_header("Range", "bytes=" + str(offset) + "-")
         try:
             with urlopen(request, context=context, timeout=60) as response:
@@ -197,6 +215,7 @@ def download(url, target, expected, size=None, context=None):
                 if append and not response.headers.get("Content-Range", "").startswith("bytes " + str(offset) + "-"):
                     raise InstallError("下载续传范围不匹配。")
                 received = offset if append else 0
+                last_update = time.monotonic()
                 with partial.open("ab" if append else "wb") as output:
                     while True:
                         block = response.read(1024 * 1024)
@@ -206,18 +225,35 @@ def download(url, target, expected, size=None, context=None):
                         if received > (size if size is not None else 256 * 1024**2):
                             raise InstallError("下载大小超过预期。")
                         output.write(block)
+                        if time.monotonic() - last_update >= 5:
+                            total = size or int(response.headers.get("Content-Length", "0")) + (offset if append else 0)
+                            percent = str(min(100, received * 100 // total)) + "% · " if total else ""
+                            say(label + "：" + percent + str(received // 1024**2) + " MiB")
+                            last_update = time.monotonic()
                     output.flush()
                     os.fsync(output.fileno())
             if (size is None or partial.stat().st_size == size) and sha256(partial) == expected:
                 partial.replace(target)
+                say(label + "：下载完成，校验通过。")
                 return target
             # Keep short transfers for resuming, discard a complete bad file.
             if size is None or partial.stat().st_size >= size:
                 partial.unlink()
                 raise InstallError("下载校验失败；未运行下载的组件，请重新执行安装命令。")
-        except (OSError, HTTPError, URLError):
+        except HTTPError as error:
+            if error.code in {401, 403, 404, 410}:
+                raise InstallError(label + "暂不可下载（HTTP " + str(error.code) + "）。进度已保留，请联系管理员检查安装资源。") from None
+            if attempt == 3:
+                raise InstallError(label + "下载暂时失败，已保留进度；请稍后重新执行同一安装命令。") from None
+            say(label + "下载暂时失败，正在重试（" + str(attempt + 1) + "/3）…")
+        except ssl.SSLCertVerificationError:
+            raise InstallError(label + "下载证书验证失败，请检查系统时间和网络代理；未运行下载内容。") from None
+        except (OSError, URLError, IncompleteRead) as error:
+            if isinstance(getattr(error, "reason", None), ssl.SSLCertVerificationError):
+                raise InstallError(label + "下载证书验证失败，请检查系统时间和网络代理；未运行下载内容。") from None
             if attempt == 3:
                 raise InstallError("下载中断，已保留进度；网络恢复后重新执行安装命令。") from None
+            say(label + "下载中断，正在续传（" + str(attempt + 1) + "/3）…")
         time.sleep(min(attempt + 1, 3))
     raise InstallError("下载未完成，已保留进度，请重新执行安装命令。")
 
@@ -271,6 +307,7 @@ class Installer:
     def step(self, name, label, action, replay_safe=False):
         phase = self.state["steps"].get(name)
         if phase == "complete":
+            say("已完成：" + label)
             return
         if phase == "started" and not replay_safe:
             raise InstallError("上次“" + label + "”中断，已保留现场；请检查安装日志，不会自动重复系统变更。")
@@ -291,17 +328,33 @@ class Installer:
                 metadata = json.loads(response.read(64 * 1024))
         except HTTPError as error:
             if error.code == 403:
-                raise InstallError("邀请码已过期或已被另一台机器使用，请向管理员申请新邀请码。") from None
+                try:
+                    reason = json.loads(error.read(4096)).get("reason")
+                except (ValueError, AttributeError):
+                    reason = None
+                messages = {"InvitationExpired": "邀请码已过期，请输入管理员新生成的邀请码。",
+                            "InvitationUsed": "邀请码已被其他机器使用，请申请新的单机邀请码。",
+                            "ExistingHost": "管理端已登记这台机器，请管理员核对原有身份；本机状态已保留。",
+                            "InvalidInvitation": "邀请码无效，请重新复制管理员提供的完整邀请码。"}
+                failure = InstallError if reason == "ExistingHost" else InvitationError
+                raise failure(messages.get(reason, "邀请码已过期或已被使用，请输入新邀请码。")) from None
+            if error.code >= 500:
+                raise InstallError("管理端暂时无法处理安装请求。已保留输入，请稍后重新执行同一安装命令。") from None
             raise InstallError("管理端尚未提供一键安装服务，请管理员更新 Agent 控制器。") from None
         if metadata.get("schema") != 1 or metadata.get("bundlePath") != "/v1/agent/installer-bundle":
             raise InstallError("管理端安装协议不兼容。")
-        file = download(self.server + metadata["bundlePath"], self.cache / "installer.tar.gz",
-                        metadata["bundleSHA256"], metadata["bundleSize"], self.tls)
         bundle_hash = self.state.get("bundleSHA256")
         if bundle_hash and bundle_hash != metadata["bundleSHA256"]:
             if any(name in self.state["steps"] for name in ["host", "node", "agent"]):
+                original = self.cache / "installer.tar.gz"
+                if original.is_file() and sha256(original) == bundle_hash:
+                    say("管理端组件已更新，继续使用本次已校验的原安装组件。")
+                    extract(original, self.tree, 4 * 1024**2)
+                    return
                 raise InstallError("安装期间管理端组件已变化，请保留现场并联系管理员。")
             self.state["steps"].pop("downloads", None)
+        file = download(self.server + metadata["bundlePath"], self.cache / "installer.tar.gz",
+                        metadata["bundleSHA256"], metadata["bundleSize"], self.tls, "安装配置")
         self.state["bundleSHA256"] = metadata["bundleSHA256"]
         save(self.journal, self.state)
         extract(file, self.tree, 4 * 1024**2)
@@ -325,14 +378,14 @@ class Installer:
     def runtimes(self):
         node = json.loads((self.tree / "config/node-artifacts.json").read_text())["assets"]["node-" + self.arch]
         native = json.loads((self.tree / "config/node-install-runtime.json").read_text())
-        archive = download(node["url"], self.cache / ("node-" + self.arch + ".tar.gz"), node["sha256"], node["size"])
+        archive = download(node["url"], self.cache / ("node-" + self.arch + ".tar.gz"), node["sha256"], node["size"], label="节点运行时")
         extract(archive, STATE / "node", node["unpacked_size"] + 1024**2)
         secure_directory(RUNTIME)
         containerd = native["containerd"][self.arch]
-        archive = download(containerd["url"], self.cache / ("containerd-" + self.arch + ".tar.gz"), containerd["sha256"])
+        archive = download(containerd["url"], self.cache / ("containerd-" + self.arch + ".tar.gz"), containerd["sha256"], label="容器运行时")
         extract(archive, RUNTIME, 512 * 1024**2)
         spec = native["runc"][self.arch]
-        runc = download(spec["url"], self.cache / ("runc-" + self.arch), spec["sha256"])
+        runc = download(spec["url"], self.cache / ("runc-" + self.arch), spec["sha256"], label="容器执行组件")
         atomic(RUNTIME / "bin/runc", runc.read_bytes(), 0o755)
 
     def host_preparation(self):
@@ -366,12 +419,15 @@ class Installer:
         atomic(Path("/etc/sysctl.d/90-vxnip-agent.conf"), b"net.ipv4.ip_forward=1\nnet.bridge.bridge-nf-call-iptables=1\n", 0o644)
         self.run_command(["sysctl", "-p", "/etc/sysctl.d/90-vxnip-agent.conf"])
 
-    def prepare_node(self):
+    def node_command(self):
         env = dict(os.environ, VXNIP_PREPARE_AGENT="1", VXNIP_STANDALONE_AGENT="1",
                    VXNIP_CONTAINERD_BINARY=str(RUNTIME / "bin/containerd"),
                    PATH=str(RUNTIME / "bin") + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         args = ["bash", str(self.tree / "scripts/prepare-agent-node.sh"), "baremetal"]
-        self.run_command([*args, "--check", str(STATE / "node/artifacts")], env)
+        return args, env
+
+    def prepare_node(self):
+        args, env = self.node_command()
         self.run_command([*args, "--apply", str(STATE / "node/artifacts")], env)
 
     def install_agent(self):
@@ -396,18 +452,100 @@ class Installer:
         self.step("dependencies", "准备软件依赖", self.dependencies, replay_safe=True)
         self.step("downloads", "下载并校验节点组件", self.runtimes, replay_safe=True)
         self.step("host", "准备节点网络和系统配置", self.host_preparation)
+        if "node" not in self.state["steps"]:
+            args, env = self.node_command()
+            self.run_command([*args, "--check", str(STATE / "node/artifacts")], env)
         self.step("node", "启动独立节点运行时", self.prepare_node)
         self.step("agent", "安装并启动节点服务", self.install_agent, replay_safe=True)
         print("等待管理端接收报到…", flush=True)
-        for _ in range(60):
-            if CONFIG.exists() and not json.loads(CONFIG.read_text()).get("invitation"):
-                print("安装完成，机器已主动报到：host-" + self.identity[:32], flush=True)
-                print("管理员分配后会自动入群；服务已设置开机启动。", flush=True)
-                self.state.pop("invitation", None)
-                save(self.journal, self.state)
-                return
-            time.sleep(2)
+        registered = wait_for_registration(self.server, timeout=120)
+        if registered:
+            print("安装完成，机器已主动报到：host-" + self.identity[:32], flush=True)
+            print("管理员分配后会自动入群；服务已设置开机启动。", flush=True)
+            self.state.pop("invitation", None)
+            save(self.journal, self.state)
+            return
         raise InstallError("组件已安装，暂未完成报到。请查看 journalctl -u vxnip-node-agent；网络恢复后服务会重试。")
+
+
+def wait_for_registration(server, minimum_seen=0, timeout=30):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if CONFIG.exists():
+            config = json.loads(CONFIG.read_text())
+            if not config.get("invitation"):
+                context = ssl.create_default_context(cafile=str(CONFIG.parent / "ca.crt"))
+                request = Request(server + "/v1/agent/status?machineID=" + config["machineID"],
+                                  headers={"Authorization": "Bearer " + config["credential"]})
+                try:
+                    with urlopen(request, context=context, timeout=8) as response:
+                        status = json.loads(response.read(65536))
+                    observed = status.get("observedAt")
+                    seen = datetime.datetime.fromisoformat(observed.replace("Z", "+00:00")).timestamp() if observed else 0
+                    if status.get("verified") and status.get("host") == "host-" + config["machineID"][:32] and seen >= minimum_seen:
+                        return True
+                except HTTPError as error:
+                    if error.code == 403:
+                        raise InstallError("管理端未认可本机身份。请管理员检查身份是否被撤销；原配置和分配已保留。") from None
+                    if error.code == 404:
+                        raise InstallError("管理端尚不支持在线状态检查，请管理员更新 Agent 网关；本机配置已保留。") from None
+                except (OSError, URLError) as error:
+                    if isinstance(error, ssl.SSLCertVerificationError) or isinstance(getattr(error, "reason", None), ssl.SSLCertVerificationError):
+                        raise InstallError("管理端证书验证失败，请检查系统时间、访问地址和管理端证书；本机身份已保留。") from None
+                    pass
+        time.sleep(2)
+    return False
+
+
+def installed_node(server):
+    config = json.loads(CONFIG.read_text())
+    if endpoint(config.get("endpoint", ""))[0] != server or config.get("machineID") != machine_identity():
+        raise InstallError("本机已有另一份管理端或机器身份配置，原状态已保留；请先核对原有分配。")
+    active = subprocess.run(["systemctl", "is-active", "--quiet", "vxnip-node-agent.service"], check=False).returncode == 0
+    minimum_seen = 0
+    if not active:
+        say("发现已安装的节点服务未运行，正在恢复启动…")
+        minimum_seen = time.time() - 1
+    subprocess.run(["systemctl", "enable", "--now", "vxnip-node-agent.service"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    say("正在核对本机服务和管理端报到状态…")
+    if not wait_for_registration(server, minimum_seen):
+        raise InstallError("节点服务已运行，暂未得到管理端的在线确认。请检查网络后重新执行同一命令；无需重新安装。")
+    say("本机已安装且在线，无需重复安装。原机器身份和集群分配已保留。")
+
+
+def terminal_available():
+    try:
+        descriptor = os.open("/dev/tty", os.O_RDWR)
+        os.close(descriptor)
+        return True
+    except OSError:
+        return False
+
+
+def ask_server():
+    while True:
+        # A TTY is not seekable: Python's r+ BufferedRandom mode fails here.
+        with open("/dev/tty", "w") as output:
+            output.write("管理端地址（IP/域名，默认端口 19443）：\n> ")
+            output.flush()
+        with open("/dev/tty", "r") as source:
+            value = source.readline()
+        if not value:
+            raise InstallError("未读取到管理端地址，请在终端内重新执行安装命令。")
+        try:
+            return endpoint(value)[0]
+        except (InstallError, ValueError) as error:
+            say(str(error))
+
+
+def ask_invitation():
+    while True:
+        value = getpass.getpass("邀请码（输入隐藏）：").strip()
+        try:
+            secret, pin = invitation(value)
+            return "vxnip1." + secret + "." + pin
+        except InstallError as error:
+            say(str(error))
 
 
 def main():
@@ -425,26 +563,42 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise InstallError("另一个安装进程仍在运行，请等待它结束。") from None
-        with open("/dev/tty", "r+") if not args.server else open(os.devnull, "r+") as terminal:
-            if args.server:
-                server = args.server
-            else:
-                terminal.write("管理端地址：https://IP:19443\n> "); terminal.flush()
-                server = terminal.readline().strip()
-        canonical, _, _ = endpoint(server)
+        saved = json.loads((STATE / "journal.json").read_text()) if (STATE / "journal.json").exists() else {}
+        current = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+        server = args.server or current.get("endpoint") or saved.get("endpoint")
+        if server:
+            canonical, _, _ = endpoint(server)
+            if not args.server:
+                say("继续已保存的管理端：" + canonical)
+        elif terminal_available():
+            canonical = ask_server()
+        else:
+            raise InstallError("请在终端内运行安装命令，或通过 --server 和 --invite-file 提供安装信息。")
         if CONFIG.exists():
-            current = json.loads(CONFIG.read_text())
-            if current.get("endpoint") != canonical:
+            if endpoint(current.get("endpoint", ""))[0] != canonical:
                 raise InstallError("本机已连接另一管理端，请先正常退出，原配置已保留。")
             if not current.get("invitation"):
-                print("本机已完成安装并报到，无需重复安装。")
+                installed_node(canonical)
                 return
         preflight()
         if args.invite_file:
             code = args.invite_file.read_text().strip()
+        elif saved.get("invitation") and saved.get("pin"):
+            code = "vxnip1." + saved["invitation"] + "." + saved["pin"]
+            say("已读取上次的邀请码和安装记录，将继续未完成的步骤。")
+        elif terminal_available():
+            code = ask_invitation()
         else:
-            code = getpass.getpass("邀请码（输入隐藏）：").strip()
-        Installer(server, code, args.node_ip).run()
+            raise InstallError("请在终端输入邀请码，或通过 --invite-file 提供邀请码文件。")
+        while True:
+            try:
+                Installer(canonical, code, args.node_ip).run()
+                return
+            except InvitationError as error:
+                if args.invite_file or not terminal_available():
+                    raise
+                say(str(error))
+                code = ask_invitation()
 
 
 if __name__ == "__main__":
@@ -456,6 +610,18 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print("安装已中断，下载进度和安装记录已保留。", file=sys.stderr)
         sys.exit(130)
+    except socket.gaierror:
+        print("无法解析管理端地址。请检查地址拼写和 DNS 后重试。", file=sys.stderr)
+        sys.exit(1)
+    except (ConnectionRefusedError, ConnectionResetError):
+        print("管理端连接被拒绝或中断。请核对地址、端口和管理端服务后重试。", file=sys.stderr)
+        sys.exit(1)
+    except (TimeoutError, socket.timeout):
+        print("连接管理端超时。请检查网络和管理端地址后重试；已有下载和安装记录会保留。", file=sys.stderr)
+        sys.exit(1)
+    except ssl.SSLCertVerificationError:
+        print("管理端证书验证失败。请检查系统时间、访问地址和管理端证书。", file=sys.stderr)
+        sys.exit(1)
     except Exception as error:
         # No raw network exception: it may contain addresses or credentials.
         print("安装未完成（" + type(error).__name__ + "）。请保留 /var/lib/vxnip-installer 并检查安装日志。", file=sys.stderr)

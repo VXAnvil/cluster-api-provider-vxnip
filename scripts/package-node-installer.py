@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build the small node installer bundle; no site credentials are packaged."""
 import argparse
+import gzip
 import io
 from pathlib import Path
 import tarfile
@@ -17,7 +18,7 @@ FILES = [
 def pack(output):
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_suffix(".next")
-    with tarfile.open(temporary, "w:gz") as archive:
+    with temporary.open("wb") as output_file, gzip.GzipFile(filename="", mode="wb", fileobj=output_file, mtime=0) as compressed, tarfile.open(fileobj=compressed, mode="w") as archive:
         for name in FILES + ["skills/vxnip-cluster/references/runtime-artifacts.json"]:
             path = ROOT / name
             if not path.is_file() or path.is_symlink():

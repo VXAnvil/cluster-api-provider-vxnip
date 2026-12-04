@@ -2,7 +2,8 @@ package agent
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"time"
@@ -12,6 +13,13 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+var (
+	errInviteExpired  = errors.New("invitation expired")
+	errInviteUsed     = errors.New("invitation already used")
+	errInviteIdentity = errors.New("machine identity differs")
+	errInviteExisting = errors.New("unscoped invitation cannot adopt an existing host")
 )
 
 // bindInvitation reserves a previously unbound invite to the first local
@@ -30,17 +38,17 @@ func (s *Server) bindInvitation(ctx context.Context, invitation string, body rep
 			var existing api.VXNIPHost
 			err := s.Get(ctx, client.ObjectKey{Name: "host-" + id[:32]}, &existing)
 			if err == nil {
-				return fmt.Errorf("an unscoped invitation cannot adopt an existing host")
+				return errInviteExisting
 			}
 			if !apierrors.IsNotFound(err) {
 				return err
 			}
 		}
 		if expected := string(invite.Data["machineID"]); expected != "" && expected != id {
-			return fmt.Errorf("machine identity differs")
+			return errInviteIdentity
 		}
 		if bound != "" && bound != credential {
-			return fmt.Errorf("invitation already used")
+			return errInviteUsed
 		}
 		expiration := string(invite.Data["expires"])
 		if bound != "" && len(invite.Data["reservedUntil"]) != 0 {
@@ -48,7 +56,7 @@ func (s *Server) bindInvitation(ctx context.Context, invitation string, body rep
 		}
 		expires, err := time.Parse(time.RFC3339, expiration)
 		if err != nil || time.Now().After(expires) {
-			return fmt.Errorf("invitation expired")
+			return errInviteExpired
 		}
 		if bound == "" {
 			invite.Data["machineID"], invite.Data["credentialHash"] = []byte(id), []byte(credential)
@@ -71,7 +79,20 @@ func (s *Server) bootstrap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.bindInvitation(r.Context(), token(r), body); err != nil {
-		http.Error(w, "invitation expired, already used, or identity differs", http.StatusForbidden)
+		status, reason := http.StatusForbidden, "InvalidInvitation"
+		switch {
+		case errors.Is(err, errInviteExpired):
+			reason = "InvitationExpired"
+		case errors.Is(err, errInviteUsed), errors.Is(err, errInviteIdentity):
+			reason = "InvitationUsed"
+		case errors.Is(err, errInviteExisting):
+			reason = "ExistingHost"
+		case !apierrors.IsNotFound(err):
+			status, reason = http.StatusServiceUnavailable, "ManagerUnavailable"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]string{"reason": reason})
 		return
 	}
 	respond(w, map[string]any{"schema": 1, "bundlePath": "/v1/agent/installer-bundle", "bundleSHA256": digest(data), "bundleSize": len(data), "sessionSeconds": 7200})
