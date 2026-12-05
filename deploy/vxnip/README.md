@@ -1,6 +1,6 @@
 # VXNIP deploy target
 
-`scripts/init-nvke-management.sh` installs the NVKE management plane from this folder. It runs NVKE's `controller/hack/ci/deploy-stack.sh` with `DEPLOY_TARGET=vxnip`, which installs each item in the order `nvke-deploy.yaml` lists.
+[`init-nvke-management.sh`](https://github.com/VXAnvil/vxnip-utils/blob/main/scripts/init-nvke-management.sh) in vxnip-utils installs the NVKE management plane from this folder, which vxnip-utils fetches at a pinned provider commit. It runs NVKE's `controller/hack/ci/deploy-stack.sh` with `DEPLOY_TARGET=vxnip`, which installs each item in the order `nvke-deploy.yaml` lists.
 
 The files come from `controller/deploy/capd-e2e` in [dsx-ai-factory/nvke](https://github.com/dsx-ai-factory/nvke) at the pinned commit `2f31480b360cbd7fc9d9db7a6ba274a8d0fd5049`. VXNIP runs neither the Cluster API Docker provider nor CAPNICo, so three items are left out: `capd-reboot-controller`, `capd-cwe-rbac` and `capnico-crds`. The NVKE controller's access to VXNIP's own resources comes from `config/rbac/nvke.yaml`. The copied files are unchanged except these four:
 
