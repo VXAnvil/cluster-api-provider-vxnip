@@ -78,7 +78,7 @@ type VXNIPHostStatus struct {
 	ObservedAt         *metav1.Time          `json:"observedAt,omitempty"`
 	ObservedGeneration int64                 `json:"observedGeneration,omitempty"`
 	DiscoveryReady     bool                  `json:"discoveryReady,omitempty"`
-	// +kubebuilder:validation:Enum=ProbeFailed;IdentityMismatch;Verified;AgentOffline;SSHAuthenticationFailed;SSHHostKeyMismatch;SSHTimeout;SSHUnreachable;RemotePrerequisiteFailed;InventoryInvalid
+	// +kubebuilder:validation:Enum=ProbeFailed;IdentityMismatch;Verified;AgentOffline;AddressChanged;SSHAuthenticationFailed;SSHHostKeyMismatch;SSHTimeout;SSHUnreachable;RemotePrerequisiteFailed;InventoryInvalid
 	DiscoveryReason string `json:"discoveryReason,omitempty"`
 	// DiscoveryMessage is a credential-free explanation of the latest probe.
 	// +kubebuilder:validation:MaxLength=512
@@ -87,6 +87,23 @@ type VXNIPHostStatus struct {
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	Claim      *HostClaim         `json:"claim,omitempty"`
+	// ReportedNodeIP is authenticated inventory, not permission to move an allocation.
+	// +kubebuilder:validation:Format=ipv4
+	ReportedNodeIP         string               `json:"reportedNodeIP,omitempty"`
+	AddressRecovery        *HostAddressRecovery `json:"addressRecovery,omitempty"`
+	AddressRecoveryVersion int                  `json:"addressRecoveryVersion,omitempty"`
+}
+
+// HostAddressRecovery binds a coordinated worker address move to its original claim.
+type HostAddressRecovery struct {
+	ID string `json:"id"`
+	// +kubebuilder:validation:Format=ipv4
+	FromIP string `json:"fromIP"`
+	// +kubebuilder:validation:Format=ipv4
+	ToIP     string    `json:"toIP"`
+	OwnerUID types.UID `json:"ownerUID"`
+	// +kubebuilder:validation:Enum=Prepared;Applied;Verified
+	Phase string `json:"phase"`
 }
 
 // +kubebuilder:object:root=true
@@ -94,7 +111,7 @@ type VXNIPHostStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:validation:XValidation:rule="(has(self.spec.connectionMode) && self.spec.connectionMode == 'Agent') || (has(self.spec.sshTarget) && size(self.spec.sshTarget) > 0)",message="SSH hosts require sshTarget"
 // +kubebuilder:validation:XValidation:rule="self.metadata.name == 'host-' + self.spec.machineID.substring(0, 32)",message="name must be host- followed by the first 32 characters of spec.machineID"
-// +kubebuilder:validation:XValidation:rule="self.spec == oldSelf.spec || (has(self.spec.connectionMode) && self.spec.connectionMode == 'Agent' && (!has(oldSelf.spec.connectionMode) || oldSelf.spec.connectionMode != 'Agent') && self.spec.machineID == oldSelf.spec.machineID && has(self.spec.nodeIP) == has(oldSelf.spec.nodeIP) && (!has(self.spec.nodeIP) || self.spec.nodeIP == oldSelf.spec.nodeIP) && has(self.spec.allowBootstrap) == has(oldSelf.spec.allowBootstrap) && (!has(self.spec.allowBootstrap) || self.spec.allowBootstrap == oldSelf.spec.allowBootstrap) && has(self.spec.managedAddress) == has(oldSelf.spec.managedAddress) && (!has(self.spec.managedAddress) || self.spec.managedAddress == oldSelf.spec.managedAddress)) || (has(oldSelf.spec.managedAddress) && oldSelf.spec.managedAddress && has(self.spec.managedAddress) && self.spec.managedAddress && self.spec.machineID == oldSelf.spec.machineID && has(self.spec.connectionMode) == has(oldSelf.spec.connectionMode) && (!has(self.spec.connectionMode) || self.spec.connectionMode == oldSelf.spec.connectionMode) && has(self.spec.allowBootstrap) == has(oldSelf.spec.allowBootstrap) && (!has(self.spec.allowBootstrap) || self.spec.allowBootstrap == oldSelf.spec.allowBootstrap) && (!has(oldSelf.status) || !has(oldSelf.status.claim)))",message="only an idle managed host may change address; SSH hosts may migrate to Agent without changing allocation settings"
+// +kubebuilder:validation:XValidation:rule="self.spec == oldSelf.spec || (has(self.spec.connectionMode) && self.spec.connectionMode == 'Agent' && (!has(oldSelf.spec.connectionMode) || oldSelf.spec.connectionMode != 'Agent') && self.spec.machineID == oldSelf.spec.machineID && has(self.spec.nodeIP) == has(oldSelf.spec.nodeIP) && (!has(self.spec.nodeIP) || self.spec.nodeIP == oldSelf.spec.nodeIP) && has(self.spec.allowBootstrap) == has(oldSelf.spec.allowBootstrap) && (!has(self.spec.allowBootstrap) || self.spec.allowBootstrap == oldSelf.spec.allowBootstrap) && has(self.spec.managedAddress) == has(oldSelf.spec.managedAddress) && (!has(self.spec.managedAddress) || self.spec.managedAddress == oldSelf.spec.managedAddress)) || (has(oldSelf.spec.managedAddress) && oldSelf.spec.managedAddress && has(self.spec.managedAddress) && self.spec.managedAddress && self.spec.machineID == oldSelf.spec.machineID && has(self.spec.connectionMode) == has(oldSelf.spec.connectionMode) && (!has(self.spec.connectionMode) || self.spec.connectionMode == oldSelf.spec.connectionMode) && has(self.spec.allowBootstrap) == has(oldSelf.spec.allowBootstrap) && (!has(self.spec.allowBootstrap) || self.spec.allowBootstrap == oldSelf.spec.allowBootstrap) && (!has(oldSelf.status) || !has(oldSelf.status.claim))) || (has(oldSelf.status) && has(oldSelf.status.claim) && has(oldSelf.status.addressRecovery) && has(oldSelf.status.reportedNodeIP) && oldSelf.status.addressRecovery.phase == 'Verified' && oldSelf.status.addressRecovery.ownerUID == oldSelf.status.claim.uid && oldSelf.status.addressRecovery.fromIP == oldSelf.spec.nodeIP && oldSelf.status.addressRecovery.toIP == self.spec.nodeIP && oldSelf.status.reportedNodeIP == self.spec.nodeIP && self.spec.machineID == oldSelf.spec.machineID && self.spec.connectionMode == 'Agent' && oldSelf.spec.connectionMode == 'Agent' && self.spec.managedAddress && oldSelf.spec.managedAddress && self.spec.allowBootstrap == oldSelf.spec.allowBootstrap && has(self.spec.sshTarget) == has(oldSelf.spec.sshTarget) && (!has(self.spec.sshTarget) || self.spec.sshTarget == oldSelf.spec.sshTarget))",message="address changes require an idle managed host or verified recovery for the original allocation"
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.discoveryReason`
 // +kubebuilder:printcolumn:name="Verified",type=boolean,JSONPath=`.status.discoveryReady`
 // +kubebuilder:printcolumn:name="Claim",type=string,JSONPath=`.status.claim.name`

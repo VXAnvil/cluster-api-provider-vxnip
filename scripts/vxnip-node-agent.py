@@ -3,19 +3,21 @@
 import argparse
 import fcntl
 import hashlib
+import ipaddress
 import json
 import logging
 import os
 from pathlib import Path
 import secrets
 import signal
+import socket
 import ssl
 import subprocess
 import time
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-ACTIONS = {"apply", "apply-nvke", "reset", "reset-nvke"}
+ACTIONS = {"apply", "apply-nvke", "reset", "reset-nvke", "readdress-nvke"}
 HELPER = Path("/usr/local/sbin/vxnip-kubeadm")
 HELPER_STATE = Path("/var/lib/vxnip-kubeadm")
 MAX_BYTES = 2 * 1024 * 1024
@@ -47,6 +49,39 @@ def inventory(probe):
     if len(result.stdout) > MAX_BYTES:
         raise ValueError("inventory exceeds limit")
     return json.loads(result.stdout)
+
+
+def current_address(config, hardware, lookup=None):
+    """Keep identity independent of DHCP; never silently switch a selected NIC."""
+    interfaces = hardware.get('interfaces') or []
+    candidates = []
+    for interface in interfaces:
+        for value in interface.get('addresses', []):
+            address = ipaddress.ip_interface(value).ip
+            if address.version == 4 and not any((address.is_loopback, address.is_link_local,
+                                                address.is_multicast, address.is_unspecified)):
+                candidates.append((str(address), interface.get('name')))
+    original = [item for item in candidates if item[0] == config['nodeIP'] and
+                (not config.get('nodeInterface') or item[1] == config['nodeInterface'])]
+    if len(original) == 1:
+        return original[0]
+    selected = config.get('nodeInterface')
+    local = [item for item in candidates if item[1] == selected] if selected else candidates
+    if selected and len(local) == 1:
+        return local[0]
+    if selected and not local:
+        raise ValueError('Waiting for the selected runtime network interface')
+    host = urlsplit(config['endpoint']).hostname
+    peer = socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
+    lookup = lookup or subprocess.check_output
+    routes = json.loads(lookup(['ip', '-j', '-4', 'route', 'get', peer], timeout=8))
+    if len(routes) != 1:
+        raise ValueError('Ambiguous route to the manager')
+    source = routes[0].get('prefsrc') or routes[0].get('src')
+    found = [item for item in local if item[0] == source]
+    if len(found) != 1:
+        raise ValueError('No unique runtime address on the selected interface')
+    return found[0]
 
 
 class Agent:
@@ -133,6 +168,13 @@ class Agent:
     def recover(request):
         current = HELPER_STATE / "current.json"
         uid = request["ownerUID"]
+        if request['action'] == 'readdress-nvke':
+            # This action has its own durable, replay-safe checkpoints. Other
+            # privileged actions retain the original no-blind-replay policy.
+            with open(os.devnull, 'wb') as output:
+                result = subprocess.run([str(HELPER)], input=json.dumps(request).encode(),
+                                        stdout=output, stderr=output, timeout=180, check=False)
+            return result.returncode == 0
         if request["action"].startswith("reset"):
             return not current.exists() and (HELPER_STATE / ("retired-" + uid)).is_file()
         if not current.is_file():
@@ -166,7 +208,8 @@ class Agent:
                 hardware = inventory(self.probe)
                 if hardware["machine_id_hash"] != self.config["machineID"]:
                     raise ValueError("local machine identity changed")
-                body = {"hardware": hardware, "nodeIP": self.config["nodeIP"]}
+                node_ip, interface = current_address(self.config, hardware)
+                body = {"hardware": hardware, "nodeIP": node_ip, "addressRecoveryVersion": 1}
                 if self.config.get("invitation"):
                     body["credential"] = self.config["credential"]
                     self.post("/v1/agent/enroll", body, self.config["invitation"])
@@ -178,6 +221,9 @@ class Agent:
                 if pending:
                     body["result"] = pending
                 response = self.post("/v1/agent/check-in", body, self.config["credential"])
+                if self.config['nodeIP'] != node_ip or self.config.get('nodeInterface') != interface:
+                    self.config.update(nodeIP=node_ip, nodeInterface=interface)
+                    atomic_json(self.config_path, self.config)
                 pending = None  # Only clear after acknowledged HTTP response.
                 task = response.get("task")
                 if task and self.process is None:

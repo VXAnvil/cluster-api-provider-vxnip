@@ -12,11 +12,20 @@ import (
 )
 
 type Request struct {
-	Action    string     `json:"action"`
-	MachineID string     `json:"machineID"`
-	OwnerUID  string     `json:"ownerUID"`
-	Plan      *Plan      `json:"plan,omitempty"`
-	Agent     *AgentPlan `json:"agent,omitempty"`
+	Action    string       `json:"action"`
+	MachineID string       `json:"machineID"`
+	OwnerUID  string       `json:"ownerUID"`
+	Plan      *Plan        `json:"plan,omitempty"`
+	Agent     *AgentPlan   `json:"agent,omitempty"`
+	Address   *AddressPlan `json:"address,omitempty"`
+}
+
+// AddressPlan changes only an existing worker's owned address configuration.
+type AddressPlan struct {
+	ID      string `json:"id"`
+	FromIP  string `json:"fromIP"`
+	ToIP    string `json:"toIP"`
+	Attempt int    `json:"attempt,omitempty"`
 }
 
 type Runner interface {

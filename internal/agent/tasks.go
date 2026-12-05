@@ -48,6 +48,9 @@ func (r *Runner) Run(ctx context.Context, target string, request bootstrap.Reque
 		host.Status.Claim == nil || string(host.Status.Claim.UID) != request.OwnerUID {
 		return fmt.Errorf("Agent task does not match the current host allocation")
 	}
+	if request.Action == "readdress-nvke" && !validAddressTask(&host, request) {
+		return fmt.Errorf("address task does not match the coordinated recovery")
+	}
 	data, err := json.Marshal(request)
 	if err != nil {
 		return err

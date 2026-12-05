@@ -33,6 +33,7 @@ test:
 	$(PYTHON) .github/scripts/verify-go-tests.py .ci-output/go-test.jsonl
 	$(PYTHON) scripts/test_vxnip_kubeadm.py
 	$(PYTHON) scripts/test_node_agent.py
+	$(PYTHON) scripts/test_address_recovery.py
 	$(PYTHON) scripts/test_migrate_vxnip_hosts.py
 	$(PYTHON) -m unittest discover -s .github/tests -p 'test_*.py' -v
 

@@ -63,6 +63,8 @@ NVKE_KUBEADM_FILES = (
 )
 KUBELET_DROPIN = Path("/etc/systemd/system/kubelet.service.d/90-vxnip-nvke.conf")
 KUBELET_ENV = ROOT / "nvke-kubelet.env"
+ADDRESS_STATE = ROOT / "address-recovery"
+KUBEADM_FLAGS = Path('/var/lib/kubelet/kubeadm-flags.env')
 NVKE_TEMP = tuple(Path("/tmp") / name for name in (
     "kubeadm-init-config.yaml", "kubeadm-join-config.yaml", "kubeadm-reset-config.yaml",
 ))
@@ -377,6 +379,85 @@ WantedBy=timers.target
     systemctl("enable", RECOVERY_TIMER.name)
 
 
+def durable_file(path, content, mode=0o600):
+    temporary = path.with_suffix('.next')
+    with temporary.open('w') as output:
+        os.fchmod(output.fileno(), mode)
+        output.write(content); output.flush(); os.fsync(output.fileno())
+    temporary.replace(path)
+    descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def address_checkpoint(path, value):
+    durable_file(path, json.dumps(value, sort_keys=True))
+
+
+def readdress_nvke(uid, state, plan):
+    """Replay-safe worker-only address update; no reset, identity or data removal."""
+    if not state or state.get('mode') != 'nvke' or state.get('phase') != 'complete' or state['uid'] != uid or \
+            state.get('unit') not in AGENT_ENV or (PKI/'apiserver.crt').exists():
+        raise HelperError('Address recovery requires the original completed worker allocation')
+    identifier = plan.get('id', '')
+    old, new = str(ipaddress.IPv4Address(plan['fromIP'])), str(ipaddress.IPv4Address(plan['toIP']))
+    if not re.fullmatch('[a-f0-9]{32}', identifier) or old == new or any(
+            any((ipaddress.ip_address(value).is_loopback, ipaddress.ip_address(value).is_link_local,
+                 ipaddress.ip_address(value).is_multicast, ipaddress.ip_address(value).is_unspecified,
+                 ipaddress.ip_address(value).is_reserved)) for value in (old,new)):
+        raise HelperError('Invalid address recovery request')
+    addresses = json.loads(subprocess.check_output(['ip','-j','-4','address','show'], timeout=8))
+    local = [a['local'] for interface in addresses for a in interface.get('addr_info', []) if a.get('family') == 'inet']
+    if local.count(new) != 1 or old in local:
+        raise HelperError('Expected the new local address and withdrawal of the original address')
+    expected_old = f'KUBELET_EXTRA_ARGS="--provider-id=vxnip://{uid} --node-ip={old}"\n'
+    expected_new = f'KUBELET_EXTRA_ARGS="--provider-id=vxnip://{uid} --node-ip={new}"\n'
+    if KUBELET_ENV.is_symlink() or KUBELET_ENV.read_text() not in (expected_old, expected_new) or \
+            KUBELET_DROPIN.is_symlink() or KUBELET_DROPIN.read_text() != f'[Service]\nEnvironmentFile={KUBELET_ENV}\n':
+        raise HelperError('Owned kubelet configuration changed; original files are preserved')
+    flags, updated = None, None
+    if KUBEADM_FLAGS.exists():
+        if KUBEADM_FLAGS.is_symlink():
+            raise HelperError('Unexpected kubeadm flags symlink')
+        flags = KUBEADM_FLAGS.read_text()
+        updated, count = re.subn(r'(?<![A-Za-z0-9_-])--node-ip='+re.escape(old)+r'(?=[ "\n]|$)', '--node-ip='+new, flags)
+        if count > 1:
+            raise HelperError('Ambiguous kubeadm node address flags')
+    if ADDRESS_STATE.is_symlink():
+        raise HelperError('Unsafe address recovery state')
+    ADDRESS_STATE.mkdir(mode=0o700, exist_ok=True)
+    record = ADDRESS_STATE/(identifier+'.json')
+    identity = {'id': identifier, 'uid': uid, 'fromIP': old, 'toIP': new}
+    if record.is_symlink():
+        raise HelperError('Unsafe address recovery checkpoint')
+    checkpoint = json.loads(record.read_text()) if record.exists() else dict(identity, phase='prepared')
+    if any(checkpoint.get(k) != v for k,v in identity.items()) or checkpoint.get('phase') not in ('prepared','written','complete'):
+        raise HelperError('Address recovery checkpoint identity differs')
+    if checkpoint['phase'] == 'complete':
+        if KUBELET_ENV.read_text() != expected_new or state.get('nodeIP') != new or state.get('addressGeneration') != identifier:
+            raise HelperError('Completed address recovery no longer matches local state')
+        return
+    if state.get('nodeIP', old) not in (old, new) or \
+            state.get('addressGeneration') not in (None, identifier) and state.get('nodeIP') != old:
+        raise HelperError('Another address recovery owns the local configuration')
+    address_checkpoint(record, checkpoint)  # Durable before service/file mutation.
+    if flags is not None:
+        backup = ADDRESS_STATE/(identifier+'-kubeadm-flags.env')
+        if not backup.exists():
+            durable_file(backup, flags)
+    systemctl('stop', 'kubelet.service')
+    durable_file(KUBELET_ENV, expected_new)
+    if flags is not None and updated != flags:
+        durable_file(KUBEADM_FLAGS, updated)
+    state.update(nodeIP=new, addressGeneration=identifier)
+    address_checkpoint(STATE, state)
+    checkpoint['phase'] = 'written'; address_checkpoint(record, checkpoint)
+    systemctl('restart', 'kubelet.service')
+    checkpoint['phase'] = 'complete'; address_checkpoint(record, checkpoint)
+
+
 def apply_nvke(uid, state, plan):
     if (ROOT / ("retired-" + uid)).exists():
         raise HelperError("this allocation was retired")
@@ -385,7 +466,7 @@ def apply_nvke(uid, state, plan):
     digest = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
     metadata = {
         "mode": "nvke", "digest": digest, "unit": unit,
-        "files": [str(path) for path in files], "spire": SPIRE_CONFIG in files,
+        "files": [str(path) for path in files], "spire": SPIRE_CONFIG in files, "nodeIP": plan['nodeIP'],
     }
     if state:
         if state.get("digest") != digest:
@@ -496,13 +577,15 @@ def main():
         if state and state["uid"] != uid:
             raise HelperError("another allocation owns this host")
         action = request["action"]
-        mode = "nvke" if action in {"apply-nvke", "reset-nvke", "identity-status", "identity-recover"} else "kubeadm"
+        mode = "nvke" if action in {"apply-nvke", "reset-nvke", "identity-status", "identity-recover", "readdress-nvke"} else "kubeadm"
         if state and state.get("mode", "kubeadm") != mode:
             raise HelperError("allocation bootstrap mode changed")
         if action == "apply":
             apply(uid, state, request["plan"])
         elif action == "apply-nvke":
             apply_nvke(uid, state, request["agent"])
+        elif action == 'readdress-nvke':
+            readdress_nvke(uid, state, request['address'])
         elif action in {"reset", "reset-nvke"}:
             reset(uid, state, mode)
         elif action == "identity-status":

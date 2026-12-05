@@ -38,10 +38,11 @@ type Server struct {
 }
 
 type report struct {
-	Hardware   discovery.Hardware `json:"hardware"`
-	NodeIP     string             `json:"nodeIP"`
-	Credential string             `json:"credential,omitempty"`
-	Result     *receipt           `json:"result,omitempty"`
+	Hardware               discovery.Hardware `json:"hardware"`
+	NodeIP                 string             `json:"nodeIP"`
+	Credential             string             `json:"credential,omitempty"`
+	Result                 *receipt           `json:"result,omitempty"`
+	AddressRecoveryVersion int                `json:"addressRecoveryVersion,omitempty"`
 }
 
 type receipt struct {
@@ -207,10 +208,11 @@ func (s *Server) publish(ctx context.Context, body report, enroll bool) error {
 		if host.Spec.ConnectionMode != "Agent" && !enroll {
 			return fmt.Errorf("Agent transport not enrolled")
 		}
-		if host.Spec.NodeIP != body.NodeIP && host.Status.Claim != nil {
-			return fmt.Errorf("allocated node IP changed")
+		moving := host.Spec.NodeIP != body.NodeIP && host.Status.Claim != nil
+		if moving && !host.Spec.ManagedAddress {
+			return fmt.Errorf("allocated node address is not Agent-managed")
 		}
-		if host.Spec.ConnectionMode != "Agent" || host.Spec.NodeIP != body.NodeIP {
+		if host.Spec.ConnectionMode != "Agent" || host.Spec.NodeIP != body.NodeIP && !moving {
 			host.Spec.ConnectionMode, host.Spec.SSHTarget = "Agent", ""
 			host.Spec.NodeIP = body.NodeIP
 			if err := s.Update(ctx, &host); err != nil {
@@ -224,10 +226,20 @@ func (s *Server) publish(ctx context.Context, body report, enroll bool) error {
 		now := metav1.Now()
 		host.Status.Hardware, host.Status.ObservedAt = &apiextensionsv1.JSON{Raw: data}, &now
 		host.Status.ObservedGeneration = host.Generation
+		host.Status.ReportedNodeIP = body.NodeIP
+		host.Status.AddressRecoveryVersion = body.AddressRecoveryVersion
 		host.Status.DiscoveryReady, host.Status.DiscoveryReason = true, "Verified"
 		host.Status.DiscoveryMessage = "Authenticated outbound Agent heartbeat and inventory received."
+		if moving {
+			host.Status.DiscoveryReady, host.Status.DiscoveryReason = false, "AddressChanged"
+			host.Status.DiscoveryMessage = "Authenticated address change observed; original allocation retained until coordinated recovery is verified."
+		}
 		meta.SetStatusCondition(&host.Status.Conditions, metav1.Condition{Type: "DiscoveryReady", Status: metav1.ConditionTrue,
-			Reason: "Verified", Message: host.Status.DiscoveryMessage, ObservedGeneration: host.Generation})
+			Reason: host.Status.DiscoveryReason, Message: host.Status.DiscoveryMessage, ObservedGeneration: host.Generation})
+		if moving {
+			meta.SetStatusCondition(&host.Status.Conditions, metav1.Condition{Type: "DiscoveryReady", Status: metav1.ConditionFalse,
+				Reason: host.Status.DiscoveryReason, Message: host.Status.DiscoveryMessage, ObservedGeneration: host.Generation})
+		}
 		controllerutil.AddFinalizer(&host, hostFinalizer)
 		return s.Status().Update(ctx, &host)
 	})
@@ -326,6 +338,12 @@ func (s *Server) next(ctx context.Context, host *api.VXNIPHost) (*command, error
 		if digest(task.Data["request"]) != string(task.Data["digest"]) || request.OwnerUID != string(host.Status.Claim.UID) ||
 			request.MachineID != host.Spec.MachineID {
 			return nil, fmt.Errorf("task content identity differs")
+		}
+		if strings.HasPrefix(request.Action, "apply") && host.Status.ReportedNodeIP != "" && host.Status.ReportedNodeIP != host.Spec.NodeIP {
+			continue // A changing address must not run an old bootstrap plan.
+		}
+		if request.Action == "readdress-nvke" && !validAddressTask(host, request) {
+			return nil, fmt.Errorf("address recovery no longer matches the current claim and reported address")
 		}
 		// An apply that has not started must not run after allocation deletion.
 		if phase == "Pending" && strings.HasPrefix(request.Action, "apply") {

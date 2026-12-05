@@ -82,6 +82,39 @@ spec:
             type: object
           status:
             properties:
+              addressRecovery:
+                description: HostAddressRecovery binds a coordinated worker address
+                  move to its original claim.
+                properties:
+                  fromIP:
+                    format: ipv4
+                    type: string
+                  id:
+                    type: string
+                  ownerUID:
+                    description: |-
+                      UID is a type that holds unique ID values, including UUIDs.  Because we
+                      don't ONLY use UUIDs, this is an alias to string.  Being a type captures
+                      intent and helps make sure that UIDs and names do not get conflated.
+                    type: string
+                  phase:
+                    enum:
+                    - Prepared
+                    - Applied
+                    - Verified
+                    type: string
+                  toIP:
+                    format: ipv4
+                    type: string
+                required:
+                - fromIP
+                - id
+                - ownerUID
+                - phase
+                - toIP
+                type: object
+              addressRecoveryVersion:
+                type: integer
               claim:
                 properties:
                   name:
@@ -171,6 +204,7 @@ spec:
                 - IdentityMismatch
                 - Verified
                 - AgentOffline
+                - AddressChanged
                 - SSHAuthenticationFailed
                 - SSHHostKeyMismatch
                 - SSHTimeout
@@ -186,6 +220,11 @@ spec:
               observedGeneration:
                 format: int64
                 type: integer
+              reportedNodeIP:
+                description: ReportedNodeIP is authenticated inventory, not permission
+                  to move an allocation.
+                format: ipv4
+                type: string
             type: object
         required:
         - spec
@@ -196,8 +235,8 @@ spec:
             || (has(self.spec.sshTarget) && size(self.spec.sshTarget) > 0)
         - message: name must be host- followed by the first 32 characters of spec.machineID
           rule: self.metadata.name == 'host-' + self.spec.machineID.substring(0, 32)
-        - message: only an idle managed host may change address; SSH hosts may migrate
-            to Agent without changing allocation settings
+        - message: address changes require an idle managed host or verified recovery
+            for the original allocation
           rule: self.spec == oldSelf.spec || (has(self.spec.connectionMode) && self.spec.connectionMode
             == 'Agent' && (!has(oldSelf.spec.connectionMode) || oldSelf.spec.connectionMode
             != 'Agent') && self.spec.machineID == oldSelf.spec.machineID && has(self.spec.nodeIP)
@@ -212,7 +251,17 @@ spec:
             && (!has(self.spec.connectionMode) || self.spec.connectionMode == oldSelf.spec.connectionMode)
             && has(self.spec.allowBootstrap) == has(oldSelf.spec.allowBootstrap) &&
             (!has(self.spec.allowBootstrap) || self.spec.allowBootstrap == oldSelf.spec.allowBootstrap)
-            && (!has(oldSelf.status) || !has(oldSelf.status.claim)))
+            && (!has(oldSelf.status) || !has(oldSelf.status.claim))) || (has(oldSelf.status)
+            && has(oldSelf.status.claim) && has(oldSelf.status.addressRecovery) &&
+            has(oldSelf.status.reportedNodeIP) && oldSelf.status.addressRecovery.phase
+            == 'Verified' && oldSelf.status.addressRecovery.ownerUID == oldSelf.status.claim.uid
+            && oldSelf.status.addressRecovery.fromIP == oldSelf.spec.nodeIP && oldSelf.status.addressRecovery.toIP
+            == self.spec.nodeIP && oldSelf.status.reportedNodeIP == self.spec.nodeIP
+            && self.spec.machineID == oldSelf.spec.machineID && self.spec.connectionMode
+            == 'Agent' && oldSelf.spec.connectionMode == 'Agent' && self.spec.managedAddress
+            && oldSelf.spec.managedAddress && self.spec.allowBootstrap == oldSelf.spec.allowBootstrap
+            && has(self.spec.sshTarget) == has(oldSelf.spec.sshTarget) && (!has(self.spec.sshTarget)
+            || self.spec.sshTarget == oldSelf.spec.sshTarget))
     served: true
     storage: true
     subresources:
